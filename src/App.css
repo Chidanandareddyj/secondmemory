@@ -1,0 +1,15 @@
+:root {
+  font-family: Segoe UI, sans-serif;
+  color: #1b1b1b;
+  background: #f4f1ea;
+}
+body { margin: 0; }
+.shell { padding: 16px; display: flex; flex-direction: column; gap: 12px; }
+h1, h2 { margin: 0 0 8px; font-size: 18px; }
+header, .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+button, input { font: inherit; padding: 6px 10px; }
+.muted { color: #5c5c5c; font-size: 12px; }
+.warn { background: #fff3cd; padding: 8px; font-size: 13px; }
+.card { background: #fff; padding: 10px; border: 1px solid #ddd; }
+.bar { height: 6px; background: #ddd; }
+.fill { height: 6px; background: #2f6f4e; }

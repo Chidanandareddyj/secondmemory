@@ -1,0 +1,68 @@
+[package]
+name = "secondmemory"
+version = "0.1.0"
+description = "Global Windows context memory"
+authors = ["you"]
+edition = "2021"
+default-run = "secondmemory"
+
+[lib]
+name = "secondmemory_lib"
+crate-type = ["lib", "cdylib", "staticlib"]
+
+[[bin]]
+name = "secondmemory"
+path = "src/main.rs"
+
+[[bin]]
+name = "secondmemory-native-host"
+path = "src/native_host_main.rs"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon"] }
+tauri-plugin-notification = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rusqlite = { version = "0.32", features = ["bundled"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "blocking"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "net", "io-util"] }
+sha2 = "0.10"
+hex = "0.4"
+thiserror = "2"
+uuid = { version = "1", features = ["v4"] }
+chrono = { version = "0.4", features = ["serde", "clock"] }
+base64 = "0.22"
+regex = "1"
+url = "2"
+tiny_http = "0.12"
+image = { version = "0.25", default-features = false, features = ["png"] }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.58", features = [
+  "Foundation",
+  "Win32_Foundation",
+  "Win32_Graphics_Gdi",
+  "Win32_Security",
+  "Win32_Security_Cryptography",
+  "Win32_System_Com",
+  "Win32_System_Memory",
+  "Win32_System_Threading",
+  "Win32_UI_Accessibility",
+  "Win32_UI_WindowsAndMessaging",
+  "Graphics_Imaging",
+  "Media_Ocr",
+  "Globalization",
+  "Storage_Streams",
+] }
+winrt-notification = "0.5"
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.release]
+panic = "abort"
+lto = true
+codegen-units = 1

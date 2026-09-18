@@ -1,0 +1,9 @@
+{
+  "name": "com.secondmemory.host",
+  "description": "Second Memory native host",
+  "path": "HOST_PATH",
+  "type": "stdio",
+  "allowed_origins": [
+    "chrome-extension://EXTENSION_ID/"
+  ]
+}
