@@ -161,6 +161,7 @@ function SuggestionBody({
 }) {
   const [copied, setCopied] = useState(false);
   const [overflow, setOverflow] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
   const say =
     card.kind === "local"
       ? <>I think <em>{card.title}</em> fits here</>
@@ -173,7 +174,7 @@ function SuggestionBody({
   return (
     <div className="sug">
       <div className="top">
-        <span className="lbl">Current suggestion</span>
+        <span className="lbl">{card.ai ? "AI suggestion · Current suggestion" : "Current suggestion"}</span>
         <button className="dis" onClick={() => void dismiss()}>
           Dismiss
         </button>
@@ -264,13 +265,9 @@ function SuggestionBody({
           {card.sourceId?.startsWith("graph:") && card.sourceLabel && (
             <button
               className="mi"
-              onClick={async () => {
-                try {
-                  await invoke("remove_graph_source", { memoryId: card.memoryId, sourceId: card.sourceId });
-                  await refresh();
-                } catch (e) {
-                  setError(String(e));
-                }
+              onClick={() => {
+                setOverflow(false);
+                setConfirmDelete(true);
               }}
             >
               Delete graph document
@@ -279,6 +276,33 @@ function SuggestionBody({
           <button className="mi" onClick={() => setOverflow(false)}>
             Close
           </button>
+        </div>
+      )}
+      {confirmDelete && (
+        <div className="warn">
+          <p>
+            Permanently delete this graph document and its derived knowledge from Supermemory?
+            Local snapshots and separate legacy documents stay.
+          </p>
+          <div className="rowb">
+            <button
+              className="bpill sm"
+              onClick={async () => {
+                try {
+                  await invoke("remove_graph_source", { memoryId: card.memoryId, sourceId: card.sourceId });
+                  setConfirmDelete(false);
+                  await refresh();
+                } catch (e) {
+                  setError(String(e));
+                }
+              }}
+            >
+              Delete graph document
+            </button>
+            <button className="quiet" onClick={() => setConfirmDelete(false)}>
+              Cancel
+            </button>
+          </div>
         </div>
       )}
     </div>
@@ -336,6 +360,26 @@ function SettingsView({
   const [text, setText] = useState("New message. Cold outreach to clinics about patient intake. Send");
   const [hit, setHit] = useState<{ memory: LocalMemory; reason: string } | null>();
   const [quiet, setQuiet] = useState("");
+  const runPreview = async (t: string, txt: string, dismissed = false) => {
+    setHit(undefined);
+    setQuiet("");
+    try {
+      const next = await invoke<{ memory: LocalMemory; reason: string } | null>("preview_recall", {
+        title: t,
+        text: txt,
+        dismissed,
+      });
+      setHit(next);
+      if (!next)
+        setQuiet(
+          dismissed
+            ? "Six hours later · Still quiet. Dismiss hides this topic for 24 hours."
+            : "No suggestion. Neither memory matches strongly enough.",
+        );
+    } catch {
+      setQuiet("Could not run preview.");
+    }
+  };
 
   useEffect(() => {
     invoke<AppConfig>("config")
@@ -657,22 +701,10 @@ function SettingsView({
             <button
               key={label}
               className="obtn"
-              onClick={async () => {
+              onClick={() => {
                 setTitle(t);
                 setText(s);
-                setHit(undefined);
-                setQuiet("");
-                try {
-                  const next = await invoke<{ memory: LocalMemory; reason: string } | null>("preview_recall", {
-                    title: t,
-                    text: s,
-                    dismissed: false,
-                  });
-                  setHit(next);
-                  if (!next) setQuiet("No suggestion. Neither memory matches strongly enough.");
-                } catch {
-                  setQuiet("Could not run preview.");
-                }
+                void runPreview(t, s);
               }}
             >
               {label}
@@ -689,21 +721,7 @@ function SettingsView({
         </label>
         <button
           className="obtn"
-          onClick={async () => {
-            setHit(undefined);
-            setQuiet("");
-            try {
-              const next = await invoke<{ memory: LocalMemory; reason: string } | null>("preview_recall", {
-                title,
-                text,
-                dismissed: false,
-              });
-              setHit(next);
-              if (!next) setQuiet("No suggestion. Neither memory matches strongly enough.");
-            } catch {
-              setQuiet("Could not run preview.");
-            }
-          }}
+          onClick={() => void runPreview(title, text)}
         >
           Check this screen
         </button>
@@ -713,6 +731,11 @@ function SettingsView({
             <p>
               <strong>{hit.memory.name}</strong> — {hit.reason}
             </p>
+            <div className="rowb" style={{ marginTop: 8 }}>
+              <button className="obtn" onClick={() => void runPreview(title, text, true)}>
+                Dismiss
+              </button>
+            </div>
           </div>
         )}
         {quiet && <p className="insight" style={{ marginTop: 8 }}>{quiet}</p>}
@@ -823,11 +846,7 @@ export function Panel({
     : paused
       ? "Nothing is being saved right now"
       : "I remember things for you";
-  const status = settings
-    ? "Second Memory"
-    : paused
-      ? "Paused"
-      : "Capturing";
+  const status = paused ? "Paused" : "Capturing";
 
   const feedback = async (id: string, forget: boolean) => {
     await invoke("recall_feedback", { id, forget });
@@ -863,15 +882,8 @@ export function Panel({
           )}
           <div className="hi">
             <span className="lbl">
-              Second Memory ·{" "}
-              {settings ? (
-                status
-              ) : (
-                <>
-                  <span className={paused ? "dotst off" : "dotst"} />
-                  {status}
-                </>
-              )}
+              Second Memory · <span className={paused ? "dotst off" : "dotst"} />
+              {status}
             </span>
             <b>{title}</b>
             <span>{sub}</span>
