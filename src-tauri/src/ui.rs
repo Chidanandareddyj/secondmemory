@@ -115,15 +115,28 @@ fn clamp_to_monitor(app: &AppHandle, win: &WebviewWindow, mut x: i32, mut y: i32
 
 fn show_no_activate(window: &WebviewWindow) {
     // Keep the user's typing window focused; the builder sets focused(false).
+    #[cfg(windows)]
+    {
+        use tauri::Manager as _;
+        use windows::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_SHOWNOACTIVATE};
+        if let Ok(hwnd) = window.hwnd() {
+            unsafe {
+                let _ = ShowWindow(
+                    windows::Win32::Foundation::HWND(hwnd.0),
+                    SW_SHOWNOACTIVATE,
+                );
+            }
+            return;
+        }
+    }
     let _ = window.show();
 }
 
 #[cfg(windows)]
 fn suggestion_anchor() -> Option<(i32, i32)> {
     use windows::Win32::Foundation::POINT;
-    use windows::Win32::UI::WindowsAndMessaging::{
-        ClientToScreen, GetCursorPos, GetGUIThreadInfo, GUITHREADINFO,
-    };
+    use windows::Win32::Graphics::Gdi::ClientToScreen;
+    use windows::Win32::UI::WindowsAndMessaging::{GetCursorPos, GetGUIThreadInfo, GUITHREADINFO};
     unsafe {
         let mut info: GUITHREADINFO = std::mem::zeroed();
         info.cbSize = std::mem::size_of::<GUITHREADINFO>() as u32;

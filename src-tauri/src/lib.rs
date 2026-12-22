@@ -19,7 +19,6 @@ mod supermemory;
 mod ui;
 
 use pipeline::App;
-use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use tauri::State;
 
@@ -243,12 +242,10 @@ pub fn run() {
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
-        .run(|_app, event| {
-            if let tauri::RunEvent::ExitRequested { api, .. } = event {
-                if !ui::QUIT.load(Ordering::SeqCst) {
-                    api.prevent_exit();
-                }
-            }
+        .run(|_app, _event| {
+            // Window close requests are intercepted above and hide to the tray,
+            // so an exit request here is a real quit or an OS session end
+            // (sign-out, shutdown, restart). Never prevent it.
         });
 }
 
