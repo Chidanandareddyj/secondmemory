@@ -7,9 +7,73 @@ body { margin: 0; }
 .shell { padding: 16px; display: flex; flex-direction: column; gap: 12px; }
 h1, h2 { margin: 0 0 8px; font-size: 18px; }
 header, .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
-button, input { font: inherit; padding: 6px 10px; }
+button, input, select { font: inherit; padding: 6px 10px; }
 .muted { color: #5c5c5c; font-size: 12px; }
 .warn { background: #fff3cd; padding: 8px; font-size: 13px; }
 .card { background: #fff; padding: 10px; border: 1px solid #ddd; }
 .bar { height: 6px; background: #ddd; }
 .fill { height: 6px; background: #2f6f4e; }
+
+summary { cursor: pointer; font-weight: 600; }
+form label { display: block; margin: 10px 0; font-size: 14px; }
+form input { display: block; width: 100%; margin-top: 4px; box-sizing: border-box; }
+form span, .warn button { margin-left: 8px; }
+.shell { overflow-wrap: anywhere; }
+.model-picker input { flex: 1; min-width: 120px; box-sizing: border-box; }
+.model-picker select { display: block; width: 100%; margin-top: 6px; box-sizing: border-box; }
+.model-picker span[role="status"] { display: block; margin-top: 6px; font-size: 12px; color: #5c5c5c; }
+.snapshot p { margin: 4px 0; }
+.snapshot-head { display: flex; gap: 8px; justify-content: space-between; flex-wrap: wrap; }
+.snapshot-title { font-weight: 600; }
+.snapshot-source { overflow-wrap: anywhere; }
+
+/* Keep the foreground task visible while a context card is open. */
+:root { color: #20332e; background: #f4f5f1; font-size: 14px; line-height: 1.45; }
+.shell { padding: 0 14px 20px; gap: 10px; }
+.shell > h1 { margin: 18px 0 0; }
+header {
+  position: sticky; top: 0; z-index: 2; background: #f4f5f1;
+  padding: 12px 0; border-bottom: 1px solid #d7dfd7;
+}
+header strong { font-size: 16px; letter-spacing: -.35px; margin-right: auto; }
+.status { font-size: 12px; color: #586861; }
+.status::before { content: ""; display: inline-block; width: 7px; height: 7px; margin-right: 5px; background: #949e97; border-radius: 50%; }
+.status.active::before { background: #228160; }
+.card, .memory { border: 1px solid #d8e0d9; border-radius: 12px; padding: 12px; background: white; }
+.card .card { border: 0; border-radius: 0; border-top: 1px solid #e3e8e3; margin-top: 10px; padding: 10px 0 0; }
+.card p, .memory p { margin: 6px 0; }
+button, input, select { border: 1px solid #c2cec6; border-radius: 7px; background: white; color: inherit; max-width: 100%; }
+button { cursor: pointer; font-weight: 600; font-size: 13px; }
+button:hover { background: #e5eee8; }
+button:disabled { opacity: .55; cursor: default; }
+:focus-visible { outline: 2px solid #16715a; outline-offset: 2px; }
+.muted, .source-line { color: #52635b; font-size: 12px; }
+.recall-slot:empty { display: none; }
+.featured, .cloud-recall {
+  border-color: #91b7a3; background: #f6fff9; padding: 14px;
+  box-shadow: 0 3px 9px #163e3010; max-height: 67vh; overflow-y: auto;
+}
+.recall-top { display: flex; justify-content: space-between; gap: 6px; align-items: center; }
+.eyebrow { color: #31604c; font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .7px; }
+.memory h3 { margin: 5px 0 0; font-size: 18px; line-height: 1.25; }
+.memory .reason { color: #30694f; font-size: 13px; margin: 5px 0 10px; }
+.source-line span { display: block; }
+.memory .row { margin-top: 12px; }
+.copy { background: #215e48; color: white; border-color: #215e48; }
+.copy:hover { background: #154b38; }
+.quiet { background: transparent; border-color: transparent; color: #435e51; }
+.sources { margin-top: 10px; font-size: 13px; }
+.sources > div { padding-left: 10px; border-left: 2px solid #c3d8cb; }
+.library .memory { border: none; border-top: 1px solid #d8e0d9; padding: 12px 0; border-radius: 0; }
+.bar + .muted, .shell > p { margin: 0; }
+.insight { background: #e8f3eb; padding: 8px 10px; border-radius: 8px; white-space: pre-line; }
+.insight p { margin: 3px 0 0; }
+.intelligence summary .status { float: right; }
+.intelligence .row { gap: 6px; margin: 10px 0; }
+.intelligence button, .featured .row button { padding: 6px 8px; font-size: 12px; }
+.intelligence section { border-top: 1px solid #d8e0d9; padding-top: 10px; margin-top: 12px; }
+.intelligence .recall-top { margin: 6px 0; font-size: 13px; }
+.preview label { display:block; margin:8px 0; color:#435e51; font-size:12px; }
+.preview input, .preview textarea { display:block; width:100%; box-sizing:border-box; margin-top:3px; padding:6px 8px; color:#20332e; font:14px/1.35 Segoe UI,sans-serif; border:1px solid #c2cec6; border-radius:7px; resize:vertical; }
+.preview button { font-size:12px; padding:6px 8px; }
+.preview .featured { margin-top:10px; }

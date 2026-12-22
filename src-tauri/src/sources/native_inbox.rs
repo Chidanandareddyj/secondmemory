@@ -1,42 +1,63 @@
-use crate::sources::{observation_from_browser, BrowserFrameIn};
-use std::io::{Read, Write};
-use std::net::TcpStream;
+use super::BrowserFrameIn;
 use std::sync::{Arc, Mutex};
 
-pub type BrowserFrame = BrowserFrameIn;
+#[derive(Default)]
+pub struct Inbox {
+    session: Option<String>,
+    pub latest: Option<BrowserFrameIn>,
+}
 
-pub fn spawn_inbox(latest: Arc<Mutex<Option<BrowserFrameIn>>>) {
+impl Inbox {
+    pub fn reset(&mut self, enabled: bool) {
+        self.latest = None;
+        self.session = enabled.then(|| uuid::Uuid::new_v4().to_string());
+    }
+
+    fn accept(&mut self, body: &str) -> Option<String> {
+        let session = self.session.as_ref()?;
+        let frame: BrowserFrameIn = serde_json::from_str(body).ok()?;
+        if frame.session.is_some() || frame.url.is_some() {
+            if frame.session.as_ref() != Some(session) || frame.url.is_none() { return None; }
+            self.latest = Some(frame);
+        }
+        Some(session.clone())
+    }
+}
+
+pub fn spawn_inbox(inbox: Arc<Mutex<Inbox>>) -> Result<(), String> {
+    let server = tiny_http::Server::http("127.0.0.1:17331").map_err(|e| e.to_string())?;
     std::thread::spawn(move || {
-        let server = match tiny_http::Server::http("127.0.0.1:17331") {
-            Ok(s) => s,
-            Err(_) => return,
-        };
         for mut req in server.incoming_requests() {
             let mut body = String::new();
-            let _ = req.as_reader().read_to_string(&mut body);
-            if let Ok(frame) = serde_json::from_str::<BrowserFrameIn>(&body) {
-                *latest.lock().unwrap() = Some(frame);
+            let valid = req.method() == &tiny_http::Method::Post &&
+                req.body_length().is_some_and(|n| n <= 5_000_000) &&
+                req.headers().iter().any(|h| h.field.equiv("X-Second-Memory") && h.value.as_str()=="native");
+            let session = if valid && req.as_reader().read_to_string(&mut body).is_ok() {
+                inbox.lock().unwrap().accept(&body)
+            } else { None };
+            let reply = serde_json::json!({"session":session}).to_string();
+            if req.respond(tiny_http::Response::from_string(reply)).is_err() {
+                eprintln!("Browser host disconnected");
             }
-            let resp = tiny_http::Response::from_string("ok");
-            let _ = req.respond(resp);
         }
     });
+    Ok(())
 }
 
-pub fn push_frame_for_test(stream_body: &str) -> std::io::Result<()> {
-    let mut s = TcpStream::connect("127.0.0.1:17331")?;
-    let req = format!(
-        "POST / HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: {}\r\n\r\n{}",
-        stream_body.len(),
-        stream_body
-    );
-    s.write_all(req.as_bytes())
-}
-
-pub fn observation_if_any(
-    latest: &Arc<Mutex<Option<BrowserFrameIn>>>,
-    denylist: &[String],
-) -> Option<crate::domain::Observation> {
-    let frame = latest.lock().unwrap().take()?;
-    observation_from_browser(frame, denylist)
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn pause_discards_queued_and_stale_frames() {
+        let mut inbox = Inbox::default();
+        assert!(inbox.accept("{}").is_none());
+        inbox.reset(true);
+        let request = serde_json::json!({"session":inbox.accept("{}"),"url":"https://example.org"}).to_string();
+        assert!(inbox.accept(&request).is_some());
+        inbox.reset(false);
+        assert!(inbox.latest.is_none());
+        assert!(inbox.accept(&request).is_none());
+        inbox.reset(true);
+        assert!(inbox.accept(&request).is_none());
+    }
 }

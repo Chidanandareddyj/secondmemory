@@ -1,10 +1,10 @@
-use crate::domain::{AppConfig, FeedbackEvent, Reminder};
+use crate::domain::{AppConfig, FeedbackEvent, Reminder, StoredSnapshot};
 use rusqlite::{params, Connection, OptionalExtension};
 use std::path::Path;
 use std::sync::Mutex;
 
 pub struct Store {
-    conn: Mutex<Connection>,
+    pub(crate) conn: Mutex<Connection>,
 }
 
 impl Store {
@@ -12,10 +12,19 @@ impl Store {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).ok();
         }
-        let conn = Connection::open(path)?;
+        let mut conn = Connection::open(path)?;
+        for (name, transform) in [
+            ("seal", crate::crypto::protect_text as fn(&str) -> Result<String,String>),
+            ("reveal", crate::crypto::unprotect_text),
+        ] {
+            conn.create_scalar_function(name, 1, rusqlite::functions::FunctionFlags::SQLITE_DIRECTONLY, move |ctx| {
+                ctx.get::<Option<String>>(0)?.map(|value| transform(&value)
+                    .map_err(|e| rusqlite::Error::UserFunctionError(e.into()))).transpose()
+            })?;
+        }
         conn.execute_batch(
             "
-            PRAGMA journal_mode=WAL;
+            PRAGMA journal_mode=WAL; PRAGMA secure_delete=ON; PRAGMA foreign_keys=ON;
             CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS episodes (
                 id TEXT PRIMARY KEY,
@@ -31,6 +40,12 @@ impl Store {
                 content_hash TEXT NOT NULL,
                 summary TEXT,
                 ingested INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE TABLE IF NOT EXISTS graph_sync (
+                episode_id TEXT PRIMARY KEY REFERENCES episodes(id) ON DELETE CASCADE,
+                state TEXT NOT NULL CHECK(state IN ('uploaded','excluded','failed')),
+                attempts INTEGER NOT NULL DEFAULT 0, retry_at INTEGER NOT NULL DEFAULT 0,
+                legacy INTEGER NOT NULL
             );
             CREATE TABLE IF NOT EXISTS ingest_queue (
                 id TEXT PRIMARY KEY,
@@ -85,8 +100,41 @@ impl Store {
                 json TEXT NOT NULL
             );
             CREATE INDEX IF NOT EXISTS idx_ep_hash ON episodes(content_hash);
+            CREATE INDEX IF NOT EXISTS idx_ep_time ON episodes(started_at DESC);
+            CREATE TABLE IF NOT EXISTS local_evidence (
+                episode_id TEXT PRIMARY KEY REFERENCES episodes(id) ON DELETE CASCADE,
+                topic TEXT,
+                payload TEXT,
+                forgotten INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE INDEX IF NOT EXISTS idx_evidence_topic ON local_evidence(topic);
+            CREATE TABLE IF NOT EXISTS ai_evidence (
+                episode_id TEXT PRIMARY KEY REFERENCES episodes(id) ON DELETE CASCADE
+            );
+            DROP TRIGGER IF EXISTS refresh_local_summary;
+            CREATE TRIGGER refresh_local_summary AFTER UPDATE OF summary ON episodes
+            WHEN NOT EXISTS (SELECT 1 FROM ai_evidence WHERE episode_id=NEW.id)
+            BEGIN
+                DELETE FROM local_evidence WHERE episode_id=NEW.id AND forgotten=0;
+            END;
             ",
         )?;
+        // Encrypt existing content atomically. Keep lookup IDs and timestamps indexable.
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        if tx.pragma_query_value(None, "user_version", |row| row.get::<_,i64>(0))? == 0 {
+            tx.execute_batch("
+                UPDATE episodes SET app=seal(app), window_title=seal(window_title),
+                    url=seal(url), domain=seal(domain), text=seal(text),
+                    headings=seal(headings), summary=seal(summary);
+                UPDATE reminders SET text=seal(text), source=seal(source);
+                UPDATE recent_suggestions SET text=seal(text);
+                UPDATE contracts SET json=seal(json);
+                UPDATE ingest_queue SET payload=seal(payload), last_error=NULL;
+                PRAGMA user_version=1;
+            ")?;
+        }
+        tx.commit()?;
+        conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
         Ok(Self {
             conn: Mutex::new(conn),
         })
@@ -120,7 +168,7 @@ impl Store {
         if !self.consented() {
             return false;
         }
-        self.get_kv("paused").ok().flatten().as_deref() != Some("1")
+        self.get_kv("paused").ok().flatten().as_deref() == Some("0")
     }
 
     pub fn load_config(&self) -> AppConfig {
@@ -174,9 +222,12 @@ impl Store {
     }
 
     pub fn insert_episode(&self, ep: &crate::domain::Episode) -> rusqlite::Result<()> {
-        self.conn.lock().unwrap().execute(
+        let evidence = crate::memory::extract(ep);
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        tx.execute(
             "INSERT OR REPLACE INTO episodes(id,started_at,ended_at,app,window_title,url,domain,text,headings,observation_ids,content_hash,summary,ingested)
-             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)",
+             VALUES(?1,?2,?3,seal(?4),seal(?5),seal(?6),seal(?7),seal(?8),seal(?9),?10,?11,seal(?12),?13)",
             params![
                 ep.id,
                 ep.started_at,
@@ -193,7 +244,8 @@ impl Store {
                 ep.ingested as i64,
             ],
         )?;
-        Ok(())
+        crate::memory::record(&tx, &ep.id, evidence.as_ref())?;
+        tx.commit()
     }
 
     pub fn episode_exists_hash(&self, hash: &str) -> bool {
@@ -215,8 +267,11 @@ impl Store {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn
             .prepare(
-                "SELECT id,started_at,ended_at,app,window_title,url,domain,text,headings,observation_ids,content_hash,summary,ingested
-                 FROM episodes WHERE summary IS NULL ORDER BY started_at LIMIT ?1",
+                "SELECT id,started_at,ended_at,reveal(app),reveal(window_title),reveal(url),reveal(domain),reveal(text),reveal(headings),observation_ids,content_hash,reveal(summary),ingested
+                 FROM episodes WHERE summary IS NULL AND NOT EXISTS
+                (SELECT 1 FROM graph_sync WHERE episode_id=episodes.id AND state='excluded')
+                AND NOT EXISTS (SELECT 1 FROM local_evidence WHERE episode_id=episodes.id AND forgotten=1)
+                ORDER BY started_at DESC LIMIT ?1",
             )
             .unwrap();
         stmt.query_map([limit as i64], row_to_episode)
@@ -229,7 +284,7 @@ impl Store {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn
             .prepare(
-                "SELECT id,started_at,ended_at,app,window_title,url,domain,text,headings,observation_ids,content_hash,summary,ingested
+                "SELECT id,started_at,ended_at,reveal(app),reveal(window_title),reveal(url),reveal(domain),reveal(text),reveal(headings),observation_ids,content_hash,reveal(summary),ingested
                  FROM episodes WHERE ingested=0 AND summary IS NOT NULL ORDER BY started_at",
             )
             .unwrap();
@@ -239,12 +294,62 @@ impl Store {
             .collect()
     }
 
+    pub fn recent_snapshots(&self, limit: usize) -> rusqlite::Result<Vec<StoredSnapshot>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT id,started_at,ended_at,reveal(app),reveal(window_title),reveal(url),reveal(domain),reveal(text),reveal(summary),ingested
+             FROM episodes ORDER BY started_at DESC LIMIT ?1",
+        )?;
+        let rows = stmt.query_map([limit.clamp(1, 100) as i64], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, String>(4)?,
+                r.get::<_, Option<String>>(5)?,
+                r.get::<_, Option<String>>(6)?,
+                r.get::<_, String>(7)?,
+                r.get::<_, Option<String>>(8)?,
+                r.get::<_, i64>(9)?,
+            ))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (id, started_at, ended_at, app, window_title, url, domain, text, summary_raw, ingested) = row?;
+            let summary = summary_raw
+                .and_then(|raw| {
+                    if let Ok(parsed) = serde_json::from_str::<crate::domain::EpisodeSummary>(&raw) {
+                        Some(parsed.summary)
+                    } else {
+                        Some(raw)
+                    }
+                })
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty());
+            out.push(StoredSnapshot {
+                id,
+                started_at,
+                ended_at,
+                app,
+                window_title,
+                url,
+                domain,
+                summary,
+                excerpt: summarize_excerpt(&text, 220),
+                chars: text.chars().count() as u32,
+                ingested: ingested != 0,
+            });
+        }
+        Ok(out)
+    }
+
     pub fn mark_ingested(&self, id: &str) -> rusqlite::Result<()> {
-        self.conn
-            .lock()
-            .unwrap()
-            .execute("UPDATE episodes SET ingested=1 WHERE id=?1", [id])?;
-        Ok(())
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        tx.execute("UPDATE episodes SET ingested=1 WHERE id=?1", [id])?;
+        tx.execute("DELETE FROM ingest_queue WHERE id=?1", [id])?;
+        tx.commit()
     }
 
     pub fn update_summary(
@@ -253,7 +358,7 @@ impl Store {
         summary: &crate::domain::EpisodeSummary,
     ) -> rusqlite::Result<()> {
         self.conn.lock().unwrap().execute(
-            "UPDATE episodes SET summary=?1 WHERE id=?2",
+            "UPDATE episodes SET summary=seal(?1) WHERE id=?2",
             params![serde_json::to_string(summary).unwrap(), id],
         )?;
         Ok(())
@@ -261,7 +366,7 @@ impl Store {
 
     pub fn enqueue_ingest(&self, id: &str, payload: &str) -> rusqlite::Result<()> {
         self.conn.lock().unwrap().execute(
-            "INSERT OR REPLACE INTO ingest_queue(id,payload,attempts,last_error) VALUES(?1,?2,0,NULL)",
+            "INSERT OR IGNORE INTO ingest_queue(id,payload,attempts,last_error) VALUES(?1,seal(?2),0,NULL)",
             params![id, payload],
         )?;
         Ok(())
@@ -270,7 +375,7 @@ impl Store {
     pub fn queued_ingest(&self) -> Vec<(String, String, i64)> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn
-            .prepare("SELECT id,payload,attempts FROM ingest_queue")
+            .prepare("SELECT id,reveal(payload),attempts FROM ingest_queue")
             .unwrap();
         stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
             .unwrap()
@@ -288,7 +393,7 @@ impl Store {
 
     pub fn bump_ingest_attempt(&self, id: &str, err: &str) -> rusqlite::Result<()> {
         self.conn.lock().unwrap().execute(
-            "UPDATE ingest_queue SET attempts=attempts+1, last_error=?1 WHERE id=?2",
+            "UPDATE ingest_queue SET attempts=attempts+1, last_error=seal(?1) WHERE id=?2",
             params![err, id],
         )?;
         Ok(())
@@ -297,7 +402,7 @@ impl Store {
     pub fn add_reminder(&self, r: &Reminder) -> rusqlite::Result<()> {
         self.conn.lock().unwrap().execute(
             "INSERT OR IGNORE INTO reminders(id,episode_id,text,when_iso,created_at,fired,undone,source)
-             VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
+             VALUES(?1,?2,seal(?3),?4,?5,?6,?7,seal(?8))",
             params![
                 r.id,
                 r.episode_id,
@@ -317,7 +422,7 @@ impl Store {
             .lock()
             .unwrap()
             .query_row(
-                "SELECT 1 FROM reminders WHERE text=?1 AND when_iso=?2 AND undone=0 LIMIT 1",
+                "SELECT 1 FROM reminders WHERE when_iso=?2 AND reveal(text)=?1 AND undone=0 LIMIT 1",
                 params![text, when_iso],
                 |_| Ok(()),
             )
@@ -330,7 +435,7 @@ impl Store {
     pub fn reminders(&self) -> Vec<Reminder> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn
-            .prepare("SELECT id,episode_id,text,when_iso,created_at,fired,undone,source FROM reminders ORDER BY when_iso")
+            .prepare("SELECT id,episode_id,reveal(text),when_iso,created_at,fired,undone,reveal(source) FROM reminders ORDER BY when_iso")
             .unwrap();
         stmt.query_map([], |r| {
             Ok(Reminder {
@@ -423,7 +528,7 @@ impl Store {
 
     pub fn push_recent_suggestion(&self, text: &str, memory_id: &str, at: &str) -> rusqlite::Result<()> {
         self.conn.lock().unwrap().execute(
-            "INSERT INTO recent_suggestions(text,memory_id,at) VALUES(?1,?2,?3)",
+            "INSERT INTO recent_suggestions(text,memory_id,at) VALUES(seal(?1),?2,?3)",
             params![text, memory_id, at],
         )?;
         Ok(())
@@ -432,7 +537,7 @@ impl Store {
     pub fn recent_suggestion_texts(&self, n: usize) -> Vec<String> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn
-            .prepare("SELECT text FROM recent_suggestions ORDER BY id DESC LIMIT ?1")
+            .prepare("SELECT reveal(text) FROM recent_suggestions ORDER BY id DESC LIMIT ?1")
             .unwrap();
         stmt.query_map([n as i64], |r| r.get(0))
             .unwrap()
@@ -494,7 +599,7 @@ impl Store {
 
     pub fn save_contract(&self, id: &str, version: u32, json: &str) -> rusqlite::Result<()> {
         self.conn.lock().unwrap().execute(
-            "INSERT INTO contracts(id,version,json) VALUES(?1,?2,?3)
+            "INSERT INTO contracts(id,version,json) VALUES(?1,?2,seal(?3))
              ON CONFLICT(id) DO UPDATE SET version=excluded.version, json=excluded.json",
             params![id, version as i64, json],
         )?;
@@ -523,13 +628,23 @@ impl Store {
     pub fn delete_episodes(&self, ids: &[String]) -> rusqlite::Result<()> {
         let conn = self.conn.lock().unwrap();
         for id in ids {
+            conn.execute("DELETE FROM ingest_queue WHERE id=?1", [id])?;
             conn.execute("DELETE FROM episodes WHERE id=?1", [id])?;
         }
         Ok(())
     }
 }
 
-fn row_to_episode(r: &rusqlite::Row) -> rusqlite::Result<crate::domain::Episode> {
+fn summarize_excerpt(text: &str, max_chars: usize) -> String {
+    let normalized = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut out: String = normalized.chars().take(max_chars).collect();
+    if normalized.chars().count() > max_chars {
+        out.push('…');
+    }
+    out
+}
+
+pub(crate) fn row_to_episode(r: &rusqlite::Row) -> rusqlite::Result<crate::domain::Episode> {
     let headings: String = r.get(8)?;
     let obs: String = r.get(9)?;
     let summary: Option<String> = r.get(11)?;
@@ -556,6 +671,35 @@ mod tests {
     use crate::domain::Episode;
 
     #[test]
+    fn capture_requires_explicit_consent_and_unpaused_state() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("state.db")).unwrap();
+        assert!(!store.capturing());
+        store.set_kv("consented","1").unwrap();
+        assert!(!store.capturing());
+        store.set_kv("paused","0").unwrap();
+        assert!(store.capturing());
+        store.set_kv("paused","1").unwrap();
+        assert!(!store.capturing());
+    }
+
+    #[test]
+    fn migrate_plaintext_once_and_reopen() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("old.db");
+        let old = Connection::open(&path).unwrap();
+        old.execute_batch("CREATE TABLE ingest_queue(id TEXT PRIMARY KEY,payload TEXT NOT NULL,attempts INTEGER DEFAULT 0,last_error TEXT);
+            INSERT INTO ingest_queue(id,payload) VALUES('one','legacy personal text');").unwrap();
+        drop(old);
+        for _ in 0..2 {
+            let store = Store::open(&path).unwrap();
+            assert_eq!(store.queued_ingest()[0].1, "legacy personal text");
+        }
+        let bytes = std::fs::read(path).unwrap();
+        assert!(!String::from_utf8_lossy(&bytes).contains("legacy personal text"));
+    }
+
+    #[test]
     fn episode_hash_dedup_and_ingest_queue() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(&dir.path().join("t.db")).unwrap();
@@ -576,10 +720,79 @@ mod tests {
         };
         store.insert_episode(&ep).unwrap();
         assert!(store.episode_exists_hash("abc"));
+        assert_eq!(store.pending_unsummarized(1)[0].text, "hello");
+        let raw: String = store.conn.lock().unwrap().query_row("SELECT text FROM episodes", [], |r| r.get(0)).unwrap();
+        assert_ne!(raw, "hello");
         store.enqueue_ingest("e1", "{}").unwrap();
         assert_eq!(store.queued_ingest().len(), 1);
         store.bump_ingest_attempt("e1", "429").unwrap();
-        store.dequeue_ingest("e1").unwrap();
+        store.enqueue_ingest("e1", "{}").unwrap();
+        assert_eq!(store.queued_ingest()[0].2, 1);
+        store.mark_ingested("e1").unwrap();
         assert!(store.queued_ingest().is_empty());
+    }
+
+    #[test]
+    fn recent_snapshots_describe_captured_episodes_newest_first() {
+        use crate::domain::EpisodeSummary;
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("t.db")).unwrap();
+        let long_text = "word ".repeat(80);
+        let old = Episode {
+            id: "e1".into(),
+            started_at: "2026-01-01T00:00:00Z".into(),
+            ended_at: "2026-01-01T00:01:00Z".into(),
+            app: "edge".into(),
+            window_title: "Invoices".into(),
+            url: Some("https://billing.example/invoice".into()),
+            domain: Some("billing.example".into()),
+            text: long_text.clone(),
+            headings: vec![],
+            observation_ids: vec![],
+            content_hash: "h1".into(),
+            summary: Some(EpisodeSummary {
+                summary: "Paid invoice from Acme".into(),
+                entities: vec![],
+                time_commitments: vec![],
+                durable_candidates: vec![],
+            }),
+            ingested: true,
+        };
+        let new = Episode {
+            id: "e2".into(),
+            started_at: "2026-01-02T00:00:00Z".into(),
+            ended_at: "2026-01-02T00:01:00Z".into(),
+            app: "notepad".into(),
+            window_title: "Notes".into(),
+            url: None,
+            domain: None,
+            text: "  hello   world  ".into(),
+            headings: vec![],
+            observation_ids: vec![],
+            content_hash: "h2".into(),
+            summary: None,
+            ingested: false,
+        };
+        store.insert_episode(&old).unwrap();
+        store.insert_episode(&new).unwrap();
+
+        let snapshots = store.recent_snapshots(10).unwrap();
+        assert_eq!(snapshots.len(), 2);
+        assert_eq!(snapshots[0].id, "e2");
+        assert_eq!(snapshots[0].app, "notepad");
+        assert_eq!(snapshots[0].window_title, "Notes");
+        assert_eq!(snapshots[0].summary, None);
+        assert_eq!(snapshots[0].excerpt, "hello world");
+        assert_eq!(snapshots[0].chars, 17);
+        assert!(!snapshots[0].ingested);
+
+        assert_eq!(snapshots[1].id, "e1");
+        assert_eq!(snapshots[1].domain.as_deref(), Some("billing.example"));
+        assert_eq!(snapshots[1].summary.as_deref(), Some("Paid invoice from Acme"));
+        assert!(snapshots[1].excerpt.ends_with('…'));
+        assert_eq!(snapshots[1].chars, long_text.chars().count() as u32);
+        assert!(snapshots[1].ingested);
+
+        assert_eq!(store.recent_snapshots(1).unwrap().len(), 1);
     }
 }

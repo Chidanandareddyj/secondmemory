@@ -60,6 +60,7 @@ impl EpisodeBuilder {
         if let Some(cur) = &self.current {
             let same_context = cur.app == obs.app
                 && cur.domain == obs.domain
+                && cur.url == obs.url
                 && cur.window_title == obs.window_title;
             let elapsed = now.signed_duration_since(cur.started_at);
             let chars: usize = cur.texts.iter().map(|t| t.len()).sum();
@@ -117,7 +118,7 @@ impl EpisodeBuilder {
     fn close(&mut self, now: DateTime<Utc>) -> Option<Episode> {
         let cur = self.current.take()?;
         let text = clip_text(&cur.texts.join("\n\n"));
-        let content_hash = hash_text(&format!("{}|{}|{}", cur.app, cur.domain.clone().unwrap_or_default(), text));
+        let content_hash = hash_text(&format!("{}|{}|{}|{}", cur.app, cur.url.as_deref().unwrap_or_default(), cur.window_title, text));
         Some(Episode {
             id: cur.id,
             started_at: cur.started_at.to_rfc3339(),

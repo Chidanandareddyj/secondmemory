@@ -1,8 +1,8 @@
 use crate::contracts::run_retention;
 use crate::crypto::{protect_text, unprotect_text};
 use crate::domain::{
-    CurrentContext, DurableCandidate, Episode, FeedbackEvent, SafeAction, WidgetState,
-    is_nvidia_free_model,
+    CurrentContext, DurableCandidate, Episode, FeedbackEvent, ModelEntry, OpenRouterModel,
+    SafeAction, WidgetState, is_nvidia_free_model,
 };
 use crate::episodes::{meaningful_frame_change, EpisodeBuilder};
 use crate::models::quota::Quota;
@@ -13,7 +13,7 @@ use crate::recommend::{
 use crate::reminders::{due_reminders, maybe_create_reminders};
 use crate::sources::{
     capture_foreground_png, foreground_window, observation_from_native, ocr_png,
-    perceptual_hash_png, spawn_inbox, uia_visible_text, BrowserFrameIn,
+    perceptual_hash_png, spawn_inbox, uia_visible_text, Inbox,
 };
 use crate::storage::Store;
 use crate::supermemory::{sm_budget_state, SuperMemory};
@@ -24,10 +24,17 @@ use std::time::Duration;
 
 pub struct App {
     pub store: Store,
+    pub graph_search: Mutex<String>,
+    pub graph_sync: Mutex<String>,
+    pub profile_at: Mutex<Option<std::time::Instant>>,
+    pub intelligence: crate::intelligence::Agent,
     pub builder: Mutex<EpisodeBuilder>,
     pub last_phash: Mutex<Option<u64>>,
-    pub browser: Arc<Mutex<Option<BrowserFrameIn>>>,
+    pub browser: Arc<Mutex<Inbox>>,
+    pub changes: tokio::sync::watch::Sender<()>,
     pub widget: Mutex<WidgetState>,
+    focus: Mutex<String>,
+    last_cloud_check: Mutex<String>,
     pub last_episode: Mutex<Option<Episode>>,
     pub last_retrieved: Mutex<Vec<crate::domain::RetrievedMemory>>,
     pub profile: Mutex<Option<String>>,
@@ -38,23 +45,37 @@ pub struct App {
     pub capture_note: Mutex<String>,
 }
 
+fn browser_process(app: &str) -> bool {
+    matches!(app.to_ascii_lowercase().as_str(), "chrome.exe" | "msedge.exe" | "firefox.exe" |
+        "brave.exe" | "vivaldi.exe" | "opera.exe" | "opera_gx.exe" | "chromium.exe" |
+        "arc.exe" | "zen.exe" | "waterfox.exe" | "librewolf.exe" | "iexplore.exe" | "browser.exe")
+}
+
 impl App {
     pub fn open(data_dir: PathBuf) -> Self {
         let store = Store::open(&data_dir.join("state.db")).expect("db");
-        let browser = Arc::new(Mutex::new(None));
-        spawn_inbox(browser.clone());
+        let browser = Arc::new(Mutex::new(Inbox::default()));
+        browser.lock().unwrap().reset(store.capturing());
+        let inbox_error = if cfg!(test) { None } else { spawn_inbox(browser.clone()).err() };
         Self {
             store,
+            graph_search: Mutex::new(String::new()),
+            graph_sync: Mutex::new(String::new()),
+            profile_at: Mutex::new(None),
+            intelligence: Default::default(),
             builder: Mutex::new(EpisodeBuilder::new()),
             last_phash: Mutex::new(None),
             browser,
+            changes: tokio::sync::watch::channel(()).0,
             widget: Mutex::new(WidgetState {
                 capturing: false,
+                last_error: inbox_error.map(|_| "Browser connection unavailable. Check port 17331.".to_string()).unwrap_or_default(),
                 consented: false,
                 provider: "none".into(),
                 quota_note: String::new(),
                 sm_usage_ratio: 0.0,
                 suggestion: None,
+                recall: None,
                 reminders: vec![],
                 pending_contracts: vec![],
                 denylist: vec![],
@@ -63,7 +84,10 @@ impl App {
                 last_capture_at: String::new(),
                 capture_note: "waiting for first window".into(),
                 episodes_stored: 0,
+                retrieved_count: 0,
             }),
+            focus: Mutex::new(String::new()),
+            last_cloud_check: Mutex::new(String::new()),
             last_episode: Mutex::new(None),
             last_retrieved: Mutex::new(vec![]),
             profile: Mutex::new(None),
@@ -73,6 +97,49 @@ impl App {
             last_capture_at: Mutex::new(String::new()),
             capture_note: Mutex::new("waiting for first window".into()),
         }
+    }
+
+    pub fn reset_capture(&self) {
+        self.changes.send_replace(());
+        self.browser.lock().unwrap().reset(self.store.capturing());
+        *self.builder.lock().unwrap() = EpisodeBuilder::new();
+        *self.last_phash.lock().unwrap() = None;
+        self.leave_context();
+        self.last_cloud_check.lock().unwrap().clear();
+        *self.profile.lock().unwrap()=None;
+        *self.profile_at.lock().unwrap()=None;
+        self.last_retrieved.lock().unwrap().clear();
+        self.widget.lock().unwrap().suggestion = None;
+        self.widget.lock().unwrap().retrieved_count = 0;
+        self.note("", "", if self.store.capturing() {"Waiting for activity"} else {"Paused"});
+        self.refresh_widget();
+    }
+
+    fn report(&self, message: &str) {
+        eprintln!("{message}");
+        self.widget.lock().unwrap().last_error = message.to_owned();
+    }
+
+    fn leave_context(&self) {
+        self.focus.lock().unwrap().clear();
+        *self.last_episode.lock().unwrap() = None;
+        let mut w = self.widget.lock().unwrap();
+        w.recall = None;
+        w.suggestion = None;
+    }
+
+    pub fn handle_recall(&self, id: &str, forget: bool) -> Result<(), String> {
+        let _capture = self.builder.lock().unwrap();
+        if forget {
+            self.store.forget_topic(id)
+        } else {
+            self.store.snooze_topic(id, Utc::now(), chrono::Duration::days(1))
+        }.map_err(|e| e.to_string())?;
+        let mut w = self.widget.lock().unwrap();
+        if w.recall.as_ref().is_some_and(|r| r.memory.id == id) {
+            w.recall = None;
+        }
+        Ok(())
     }
 
     pub fn refresh_widget(&self) {
@@ -112,26 +179,50 @@ impl App {
             self.note("", "", "paused or not consented");
             return None;
         }
-        let denylist = self.store.denylist();
-        if let Some(obs) = crate::sources::observation_if_any(&self.browser, &denylist) {
-            self.note(
-                &obs.app,
-                &obs.window_title,
-                &format!("browser · {} chars", obs.visible_text.chars().count()),
-            );
-            return self.push_obs(obs);
+        let generation = self.changes.subscribe();
+        if self.store.index_history(12).is_err() {
+            self.report("Could not index local history.");
         }
+        let denylist = self.store.denylist();
+        let frame = self.browser.lock().unwrap().latest.take();
         let Some((app, title, hwnd)) = foreground_window() else {
             self.note("", "", "no foreground window");
             return None;
         };
         if Self::is_self_window(&app, &title) {
-            self.note(&app, &title, "skipped this widget — click a mail/app so it is focused");
             return None;
         }
-        if crate::filter::denylist_hit(&denylist, &app, None) {
-            self.note(&app, &title, "denylisted");
+        if app.starts_with("pid-") || crate::filter::denylist_hit(&denylist, &app, None) {
+            self.leave_context();
+            *self.builder.lock().unwrap() = EpisodeBuilder::new();
+            self.note("", "", "Skipped window");
             return None;
+        }
+        // Narrow live integration tests to a single fixture. No native window text or OCR.
+        #[cfg(debug_assertions)]
+        let frame = match std::env::var("SECOND_MEMORY_TEST_URL") {
+            Ok(url) => {
+                if !browser_process(&app) { return None; }
+                frame.filter(|f| f.url.as_deref() == Some(url.as_str()))
+            }
+            Err(_) => frame,
+        };
+        if browser_process(&app) {
+            // URL rules cannot be enforced by UI Automation or OCR.
+            if let Some(f) = frame {
+                let Some(obs) = crate::sources::observation_from_browser(f, &denylist) else {
+                    self.leave_context();
+                    *self.builder.lock().unwrap() = EpisodeBuilder::new();
+                    self.note(&app, "", "Skipped browser page");
+                    return None;
+                };
+                self.note(&app, &obs.window_title, &format!("browser - {} chars", obs.visible_text.chars().count()));
+                return self.push_obs(obs, generation);
+            }
+            self.note(&app, "", "Waiting for an allowed page from the browser companion");
+            let mut b = self.builder.lock().unwrap();
+            if generation.has_changed().unwrap_or(true) || !self.store.capturing() { return None; }
+            return b.flush_if_stable(Utc::now()).and_then(|ep| self.persist(ep, true));
         }
         let uia = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| uia_visible_text(hwnd)))
             .unwrap_or_default();
@@ -168,31 +259,56 @@ impl App {
             &obs.window_title,
             &format!("{} chars from window", obs.visible_text.chars().count()),
         );
-        self.push_obs(obs)
+        self.push_obs(obs, generation)
     }
 
-    fn push_obs(&self, obs: crate::domain::Observation) -> Option<Episode> {
-        let now = Utc::now();
+    fn push_obs(&self, obs: crate::domain::Observation, generation: tokio::sync::watch::Receiver<()>) -> Option<Episode> {
+        self.observe_at(obs, generation, Utc::now())
+    }
+
+    fn observe_at(&self, obs: crate::domain::Observation, generation: tokio::sync::watch::Receiver<()>, now:chrono::DateTime<Utc>) -> Option<Episode> {
         let mut b = self.builder.lock().unwrap();
+        if generation.has_changed().unwrap_or(true) || !self.store.capturing() { return None; }
+        let scope = crate::episodes::hash_text(&format!("{}|{}|{:?}", obs.app, obs.window_title, obs.url));
+        if *self.focus.lock().unwrap() != scope {
+            self.leave_context();
+            *self.focus.lock().unwrap() = scope;
+        }
         if let Some(ep) = b.ingest(obs, now) {
-            return self.persist(ep);
+            // The old screen is evidence, not the user's current task.
+            return self.persist(ep, false);
         }
-        if let Some(ep) = b.flush_if_stable(now) {
-            return self.persist(ep);
-        }
-        None
+        b.flush_if_stable(now).and_then(|ep| self.persist(ep, true))
     }
 
-    fn persist(&self, ep: Episode) -> Option<Episode> {
-        if self.store.episode_exists_hash(&ep.content_hash) {
+    fn persist(&self, ep: Episode, current: bool) -> Option<Episode> {
+        if !self.store.capturing() {return None;}
+        let legacy = crate::episodes::hash_text(&format!("{}|{}|{}", ep.app, ep.domain.as_deref().unwrap_or_default(), ep.text));
+        let duplicate = self.store.episode_exists_hash(&ep.content_hash) || self.store.episode_exists_hash(&legacy);
+        if current {
+            let unchanged = self.last_episode.lock().unwrap().as_ref()
+                .is_some_and(|last| last.content_hash == ep.content_hash);
+            if unchanged { return None; }
+            // Look up prior evidence before indexing this screen to prevent self-matches.
+            let recall = self.store.recall(&ep, Utc::now()).unwrap_or_else(|_| {
+                self.report("Could not read local memories.");
+                None
+            });
+            let mut w = self.widget.lock().unwrap();
+            w.suggestion = None;
+            w.recall = recall;
+        }
+        if !duplicate && self.store.insert_episode(&ep).is_err() {
+            self.report("Could not encrypt or save captured activity.");
             return None;
         }
-        self.store.insert_episode(&ep).ok()?;
-        *self.last_episode.lock().unwrap() = Some(ep.clone());
+        if current {
+            *self.last_episode.lock().unwrap() = Some(ep.clone());
+        }
         Some(ep)
     }
 
-    fn keys(&self) -> (Option<String>, Option<String>, Option<String>) {
+    pub(crate) fn keys(&self) -> (Option<String>, Option<String>, Option<String>) {
         let zen = self
             .store
             .get_kv("zen_key")
@@ -214,17 +330,108 @@ impl App {
         (zen, gemini, sm)
     }
 
+    pub(crate) fn openrouter_key(&self) -> Option<String> {
+        self.store
+            .get_kv("openrouter_key")
+            .ok()
+            .flatten()
+            .and_then(|s| unprotect_text(&s).ok())
+    }
+
     pub fn save_key(&self, which: &str, raw: &str) -> Result<(), String> {
         let enc = protect_text(raw)?;
         self.store.set_kv(&format!("{which}_key"), &enc).map_err(|e| e.to_string())
     }
 
+    pub fn set_openrouter_model(
+        &self,
+        model_id: &str,
+        supports_images: Option<bool>,
+    ) -> Result<(), String> {
+        let id = model_id.trim();
+        if id.is_empty() {
+            return Err("Choose an OpenRouter model first.".into());
+        }
+        let mut cfg = self.store.load_config();
+        if let Some(existing) = cfg.openrouter_models.iter_mut().find(|m| m.id == id) {
+            if let Some(v) = supports_images {
+                existing.supports_images = v;
+            }
+        } else {
+            cfg.openrouter_models.push(ModelEntry {
+                id: id.to_string(),
+                supports_images: supports_images.unwrap_or(false),
+            });
+        }
+        cfg.selected_openrouter_model = Some(id.to_string());
+        self.store.save_config(&cfg).map_err(|e| e.to_string())?;
+        let day = Utc::now().format("%Y-%m-%d").to_string();
+        let _ = self.store.quota_set("openrouter", &day, 0, false);
+        let mut w = self.widget.lock().unwrap();
+        w.provider = "openrouter".into();
+        w.quota_note = format!("OpenRouter model: {id}");
+        Ok(())
+    }
+
+    pub async fn fetch_openrouter_models(&self) -> Result<Vec<OpenRouterModel>, String> {
+        let Some(key) = self.openrouter_key().filter(|s| !s.is_empty()) else {
+            return Err("Save an OpenRouter key first.".into());
+        };
+        let cfg = self.store.load_config();
+        match crate::models::fetch_openrouter_models(&cfg.openrouter_base_url, &key).await {
+            Ok(models) => Ok(models),
+            Err(e) => {
+                let body: String = e.body.chars().take(200).collect();
+                if e.status == 0 {
+                    Err(format!("Could not reach OpenRouter: {body}"))
+                } else {
+                    Err(format!(
+                        "OpenRouter request failed (status {}): {body}",
+                        e.status
+                    ))
+                }
+            }
+        }
+    }
+
     fn chain(&self) -> ProviderChain {
         let cfg = self.store.load_config();
         let (zen_key, gemini_key, _) = self.keys();
+        let openrouter_key = self.openrouter_key();
         let mut providers = vec![];
         let mut quotas = vec![];
         let day = Utc::now().format("%Y-%m-%d").to_string();
+        if let Some(k) = openrouter_key.filter(|s| !s.is_empty()) {
+            let selected = cfg
+                .selected_openrouter_model
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let models: Vec<ModelEntry> = match selected {
+                Some(id) => {
+                    let supports_images = cfg
+                        .openrouter_models
+                        .iter()
+                        .find(|m| m.id == id)
+                        .map(|m| m.supports_images)
+                        .unwrap_or(false);
+                    vec![ModelEntry {
+                        id: id.to_string(),
+                        supports_images,
+                    }]
+                }
+                None => cfg.openrouter_models.clone(),
+            };
+            if !models.is_empty() {
+                providers.push(
+                    OpenAiCompat::new("openrouter", &cfg.openrouter_base_url, &k, models)
+                        .with_header("HTTP-Referer", "https://github.com/secondmemory")
+                        .with_header("X-Title", "Second Memory"),
+                );
+                let (n, ex) = self.store.quota_get("openrouter", &day);
+                quotas.push(Quota::new("openrouter", &day, n, ex));
+            }
+        }
         if let Some(k) = zen_key.filter(|s| !s.is_empty()) {
             let models: Vec<_> = cfg
                 .zen_models
@@ -259,9 +466,22 @@ impl App {
     }
 
     pub async fn summarize_and_ingest(&self) {
-        let pending = self.store.pending_unsummarized(6);
+        let denied = self.store.denylist();
+        let cutoff=crate::contracts::retention_cutoff(self.store.load_config().retention_days,Utc::now());
+        let mut pending: Vec<_> = self.store.pending_unsummarized(48).into_iter()
+            .filter(|ep|ep.started_at>=cutoff && crate::graph::eligible(ep,&denied)).collect();
+        // Make old observations useful locally without spending a burst of model requests.
+        let oldest=(Utc::now()-chrono::Duration::minutes(15)).to_rfc3339();
+        pending.retain(|ep|{
+            if ep.started_at<oldest {
+                let _=self.store.summarize_locally(ep);
+                return false;
+            }
+            true
+        });
+        pending.truncate(6);
+        for ep in &mut pending { ep.text=ep.text.chars().take(2200).collect(); }
         if pending.is_empty() {
-            self.flush_ingest_queue().await;
             return;
         }
         let now = Utc::now();
@@ -270,10 +490,15 @@ impl App {
             self.widget.lock().unwrap().quota_note = "No LLM key; retrieval-only".into();
             return;
         }
+        if self.store.cooling("summary/retry",now) {return;}
         match chain.summarize(&pending, now).await {
             Ok(summaries) => {
                 for (id, sum) in summaries {
-                    let _ = self.store.update_summary(&id, &sum);
+                    if !pending.iter().any(|ep| ep.id==id) {continue;}
+                    if self.store.update_summary(&id, &sum).is_err() {
+                        self.report("Could not save the summary. Retrying later.");
+                        continue;
+                    }
                     let created = maybe_create_reminders(&self.store, &id, &sum.time_commitments, now);
                     if !created.is_empty() {
                         self.refresh_widget();
@@ -286,98 +511,144 @@ impl App {
                 }
             }
             Err(e) => {
-                self.widget.lock().unwrap().quota_note = format!("summarizer: {}", e.body);
+                let _=self.store.snooze_topic("summary/retry",Utc::now(),chrono::Duration::seconds(90));
+                if e.status == 401 {
+                    self.report("Model API key rejected. Replace it under API keys.");
+                } else {
+                    self.report(&format!("Summary failed (status {}). Check the model and API key.", e.status));
+                }
             }
         }
+        // Partial responses, timeouts and provider limits cannot starve the queue.
+        for ep in &pending {
+            if self.store.summarize_locally(ep).is_err() {self.report("Unable to save local summary.");}
+        }
         self.persist_quotas(&chain);
-        self.flush_ingest_queue().await;
     }
 
-    async fn flush_ingest_queue(&self) {
-        let cfg = self.store.load_config();
-        let month = Utc::now().format("%Y-%m").to_string();
-        let (_, usd) = self.store.sm_usage(&month);
-        let (ratio, warn, stop) = sm_budget_state(usd, cfg.sm_monthly_usd);
-        self.widget.lock().unwrap().sm_usage_ratio = ratio;
-        if warn {
-            self.widget.lock().unwrap().quota_note = format!("Supermemory at {:.0}% of free budget", ratio * 100.0);
+    pub async fn recommend_for_latest(&self) {
+        use crate::recommend::{graph_candidate, source_allowed};
+        let Some(ep) = self.last_episode.lock().unwrap().clone() else {
+            return;
+        };
+        if !self.graph_enabled() || !self.store.capturing() {
+            return;
         }
         let Some(sm_key) = self.keys().2.filter(|s| !s.is_empty()) else {
             return;
         };
-        let sm = SuperMemory::new(&sm_key, &cfg.container_tag);
-        if stop {
-            for ep in self.store.pending_ingest() {
-                let payload = SuperMemory::episode_payload(&ep);
-                let _ = self.store.enqueue_ingest(&ep.id, &payload.to_string());
-            }
+        let denied = self.store.denylist();
+        if !crate::graph::eligible(&ep, &denied) {
+            *self.graph_search.lock().unwrap() = "Skipped excluded or sensitive screen".into();
             return;
         }
-        let mut queued = self.store.queued_ingest();
-        for ep in self.store.pending_ingest() {
-            queued.push((ep.id.clone(), SuperMemory::episode_payload(&ep).to_string(), 0));
-        }
-        for (id, payload, _attempts) in queued {
-            let (_, usd) = self.store.sm_usage(&month);
-            if sm_budget_state(usd, cfg.sm_monthly_usd).2 {
-                let _ = self.store.enqueue_ingest(&id, &payload);
-                continue;
-            }
-            let val: serde_json::Value = serde_json::from_str(&payload).unwrap_or(serde_json::json!({}));
-            let cost = SuperMemory::token_cost(&val);
-            match sm.add(val).await {
-                Ok(()) => {
-                    let _ = self.store.add_sm_tokens(&month, cost.tokens, cost.usd);
-                    let _ = self.store.mark_ingested(&id);
-                    let _ = self.store.dequeue_ingest(&id);
-                }
-                Err(e) => {
-                    let _ = self.store.enqueue_ingest(&id, &payload);
-                    let _ = self.store.bump_ingest_attempt(&id, &e);
-                }
-            }
-        }
-    }
-
-    pub async fn recommend_for_latest(&self) {
-        let Some(ep) = self.last_episode.lock().unwrap().clone() else {
+        let now = Utc::now();
+        if self.store.cooling("graph/retry", now) {
             return;
-        };
+        }
+        {
+            let mut checked = self.last_cloud_check.lock().unwrap();
+            if *checked == ep.content_hash {
+                return;
+            }
+            *checked = ep.content_hash.clone();
+        }
+        let cfg = self.store.load_config();
         let ctx = CurrentContext {
             app: ep.app.clone(),
             domain: ep.domain.clone(),
             url: ep.url.clone(),
-            title: ep.window_title.clone(),
+            title: ep.window_title.chars().take(160).collect(),
             activity: ep
                 .summary
                 .as_ref()
-                .map(|s| s.summary.clone())
-                .unwrap_or_else(|| ep.text.chars().take(400).collect()),
-        };
-        let cfg = self.store.load_config();
-        let Some(sm_key) = self.keys().2.filter(|s| !s.is_empty()) else {
-            return;
+                .map(|s| s.summary.as_str())
+                .unwrap_or(&ep.text)
+                .chars()
+                .take(400)
+                .collect(),
         };
         let sm = SuperMemory::new(&sm_key, &cfg.container_tag);
-        if self.profile.lock().unwrap().is_none() {
-            *self.profile.lock().unwrap() = sm.profile().await.ok().flatten();
+        let query = format!("{}\n{}", ctx.title, ctx.activity);
+        *self.graph_search.lock().unwrap() = "Searching related memories".into();
+        let results = match sm.search(&query).await {
+            Ok(v) => v,
+            Err(_) => {
+                self.last_cloud_check.lock().unwrap().clear();
+                let _ = self.store.snooze_topic(
+                    "graph/retry",
+                    Utc::now(),
+                    chrono::Duration::minutes(1),
+                );
+                *self.graph_search.lock().unwrap() =
+                    "Search unavailable. Retrying in one minute".into();
+                return;
+            }
+        };
+        if !self.graph_current(&ep.id) {
+            return;
         }
-        let retrieved = sm
-            .search(&ctx.activity, Some(&ctx.app), ctx.domain.as_deref())
-            .await
-            .unwrap_or_default();
-        *self.last_retrieved.lock().unwrap() = retrieved.clone();
-        let best = retrieved.iter().max_by(|a, b| a.score.partial_cmp(&b.score).unwrap());
-        let mut chain = self.chain();
         let now = Utc::now();
+        let mut retrieved: Vec<_> = results
+            .into_iter()
+            .filter(|m| {
+                graph_candidate(m, &ep.id, &ep.text, &denied, cfg.retention_days, now)
+                    && source_allowed(&self.store, m, &denied, now)
+            })
+            .collect();
+        retrieved.sort_by(|a, b| b.score.total_cmp(&a.score));
+        retrieved.truncate(8);
+        self.widget.lock().unwrap().retrieved_count = retrieved.len();
+        *self.last_retrieved.lock().unwrap() = retrieved.clone();
+        *self.graph_search.lock().unwrap() = "Checked current screen".into();
+        // Search even when local recall was immediate, but avoid a second interruption.
+        if !self.still_current(&ep.id) || self.store.cooling("all", now) {
+            return;
+        }
+        let best = retrieved.first();
+        if !retrieval_gate(best) {
+            return;
+        }
         let key = context_key(&ctx);
         let cd = self.store.cooldown_until(&key);
+        if crate::recommend::cooldown_active(cd.as_ref().map(|c| c.0.as_str()), now) {
+            return;
+        }
         let recent = self.store.recent_suggestion_texts(8);
-        let few = self.store.recent_feedback(&ctx.app, ctx.domain.as_deref(), 6);
-        let llm_ok = chain.quotas.iter().any(|q| q.allow(now, Some(cfg.judge_daily_budget)));
-        if llm_ok && retrieval_gate(best) {
+        let few = self
+            .store
+            .recent_feedback(&ctx.app, ctx.domain.as_deref(), 6);
+        let mut chain = self.chain();
+        let llm_ok = chain
+            .quotas
+            .iter()
+            .any(|q| q.allow(now, Some(cfg.judge_daily_budget)));
+        if llm_ok {
+            let refresh = self
+                .profile_at
+                .lock()
+                .unwrap()
+                .as_ref()
+                .is_none_or(|last| last.elapsed().as_secs() >= 600);
+            if refresh {
+                let clean = sm
+                    .profile()
+                    .await
+                    .ok()
+                    .flatten()
+                    .filter(|s| {
+                        !crate::memory::SECRET.is_match(s)
+                            && !crate::filter::denylist_hit(&denied, s, None)
+                    })
+                    .map(|s| s.chars().take(1800).collect());
+                *self.profile.lock().unwrap() = clean;
+                *self.profile_at.lock().unwrap() = Some(std::time::Instant::now());
+            }
+            if !self.still_current(&ep.id) {
+                return;
+            }
             let profile = self.profile.lock().unwrap().clone();
-            match chain
+            let result = chain
                 .judge(
                     &ctx,
                     profile.as_deref(),
@@ -386,8 +657,12 @@ impl App {
                     cfg.judge_daily_budget,
                     now,
                 )
-                .await
-            {
+                .await;
+            self.persist_quotas(&chain);
+            if !self.still_current(&ep.id) {
+                return;
+            }
+            match result {
                 Ok(decision) => {
                     for c in &decision.durable_candidates {
                         if c.confidence >= 0.8 {
@@ -405,26 +680,108 @@ impl App {
                         &recent,
                         cd.as_ref().map(|(u, _)| u.as_str()),
                         wrong,
-                        now,
+                        Utc::now(),
                     ) {
-                        let _ = self.store.push_recent_suggestion(&vis.text, &vis.memory_id, &now.to_rfc3339());
-                        self.widget.lock().unwrap().suggestion = Some(vis);
+                        self.present_graph(&ep.id, vis);
                     }
                 }
                 Err(_) => {
+                    *self.graph_search.lock().unwrap() =
+                        "Model unavailable. Checking strong matches only".into();
                     if let Some(b) = best {
-                        self.widget.lock().unwrap().suggestion = retrieval_only_suggestion(b);
+                        self.show_retrieved(&ep.id, b, &recent);
                     }
                 }
             }
         } else if let Some(b) = best {
-            self.widget.lock().unwrap().suggestion = retrieval_only_suggestion(b);
+            self.show_retrieved(&ep.id, b, &recent);
         }
-        self.persist_quotas(&chain);
         self.refresh_widget();
     }
 
+    fn graph_current(&self, id: &str) -> bool {
+        self.graph_enabled()
+            && self.store.capturing()
+            && self
+                .last_episode
+                .lock()
+                .unwrap()
+                .as_ref()
+                .is_some_and(|ep| ep.id == id)
+    }
+
+    fn still_current(&self, id: &str) -> bool {
+        self.graph_current(id) && self.widget.lock().unwrap().recall.is_none()
+    }
+
+    fn present_graph(&self, id: &str, mut vis: crate::domain::VisibleSuggestion) {
+        let _capture = self.builder.lock().unwrap();
+        let now = Utc::now();
+        if !self.still_current(id)
+            || self.store.cooling("all", now)
+            || crate::memory::SECRET.is_match(&vis.text)
+            || crate::memory::SECRET.is_match(&vis.why_now)
+            || vis.text.trim().is_empty()
+        {
+            return;
+        }
+        let allowed = self
+            .last_retrieved
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|m| m.id == vis.memory_id)
+            .is_some_and(|m| {
+                crate::recommend::source_allowed(&self.store, m, &self.store.denylist(), now)
+            });
+        if !allowed {
+            return;
+        }
+        if let Some(source)=vis.source_id.as_deref().and_then(|id|id.strip_prefix("graph:").or_else(||id.strip_prefix("episode:"))) {
+            vis.source_label=self.store.conn.lock().unwrap().query_row(
+                "SELECT reveal(app),reveal(window_title) FROM episodes WHERE id=?1",[source],|r| {
+                    let app:String=r.get(0)?;
+                    let title:String=r.get(1)?;
+                    Ok(format!("{} · {}",app,title.chars().take(120).collect::<String>()))
+                }).ok();
+        }
+        let _ = self
+            .store
+            .push_recent_suggestion(&vis.text, &vis.memory_id, &now.to_rfc3339());
+        let _ = self.store.snooze_topic(
+            &format!("graph/{}", vis.memory_id),
+            now,
+            chrono::Duration::hours(4),
+        );
+        let _ = self
+            .store
+            .snooze_topic("all", now, chrono::Duration::minutes(5));
+        self.widget.lock().unwrap().suggestion = Some(vis);
+    }
+
+    fn show_retrieved(&self, id: &str, memory: &crate::domain::RetrievedMemory, recent: &[String]) {
+        if let Some(vis) = retrieval_only_suggestion(memory) {
+            if crate::recommend::novelty_ok(&vis.text, recent)
+                && self.store.wrong_votes(&vis.memory_id) == 0
+            {
+                self.present_graph(id, vis);
+            }
+        }
+    }
+
     pub fn feedback(&self, kind: &str, memory_id: &str) {
+        let _capture = self.builder.lock().unwrap();
+        if !matches!(kind, "useful" | "wrong" | "stale" | "forget" | "not_now")
+            || !self
+                .widget
+                .lock()
+                .unwrap()
+                .suggestion
+                .as_ref()
+                .is_some_and(|s| s.memory_id == memory_id)
+        {
+            return;
+        }
         let now = Utc::now();
         let ep = self.last_episode.lock().unwrap().clone();
         let ev = FeedbackEvent {
@@ -435,39 +792,49 @@ impl App {
         };
         let _ = self.store.add_feedback(memory_id, &ev);
         if let Some(ep) = ep {
-            let key = format!("{}|{}", ep.app.to_lowercase(), ep.domain.clone().unwrap_or_default());
-            let current = self.store.cooldown_until(&key).map(|(_, ms)| ms).unwrap_or(15 * 60 * 1000);
+            let key = format!(
+                "{}|{}",
+                ep.app.to_lowercase(),
+                ep.domain.clone().unwrap_or_default().to_lowercase()
+            );
+            let current = self
+                .store
+                .cooldown_until(&key)
+                .map(|(_, ms)| ms)
+                .unwrap_or(15 * 60 * 1000);
             let next = next_cooldown_ms(current, kind);
             let until = now + chrono::Duration::milliseconds(next);
             let _ = self.store.set_cooldown(&key, &until.to_rfc3339(), next);
         }
-        if kind == "forget" {
-            if let Some(k) = self.keys().2 {
-                let cfg = self.store.load_config();
-                let sm = SuperMemory::new(&k, &cfg.container_tag);
-                let id = memory_id.to_string();
-                tauri::async_runtime::spawn(async move {
-                    let _ = sm.forget_custom_id(&id).await;
-                });
-            }
-            self.widget.lock().unwrap().suggestion = None;
+        if kind == "not_now" {
+            let _ = self.store.snooze_topic(
+                &format!("graph/{memory_id}"),
+                now,
+                chrono::Duration::days(1),
+            );
         }
-        if kind == "wrong" || kind == "not_now" {
-            self.widget.lock().unwrap().suggestion = None;
-        }
+        // A hybrid search result can be a chunk or fact. Hiding a result never
+        // authorizes removal of its entire parent document or related facts.
+        self.widget.lock().unwrap().suggestion = None;
         self.refresh_widget();
     }
 
     pub fn fire_due_reminders(&self) -> Vec<crate::domain::Reminder> {
         let due = due_reminders(&self.store, Utc::now());
         for r in &due {
-            let _ = self.store.mark_fired(&r.id);
+
             #[cfg(windows)]
             {
-                let _ = winrt_notification::Toast::new(winrt_notification::Toast::POWERSHELL_APP_ID)
+                if winrt_notification::Toast::new(winrt_notification::Toast::POWERSHELL_APP_ID)
                     .title("Second Memory")
                     .text1(&r.text)
-                    .show();
+                    .show().is_err() {
+                    self.report("Windows could not display a reminder.");
+                    continue;
+                }
+            }
+            if self.store.mark_fired(&r.id).is_err() {
+                self.report("Could not save reminder status.");
             }
         }
         due
@@ -475,6 +842,7 @@ impl App {
 
     pub async fn approve_contract(&self, candidate: DurableCandidate) -> Result<(), String> {
         let cfg = self.store.load_config();
+        if !self.graph_enabled() {return Err("Enable Supermemory graph first.".into());}
         let key = self.keys().2.ok_or("no supermemory key")?;
         let sm = SuperMemory::new(&key, &cfg.container_tag);
         let ep = self.last_episode.lock().unwrap().clone();
@@ -505,25 +873,44 @@ impl App {
     pub async fn retention_job(&self) {
         let cfg = self.store.load_config();
         let sm = self.keys().2.map(|k| SuperMemory::new(&k, &cfg.container_tag));
-        let _ = run_retention(&self.store, sm.as_ref(), cfg.retention_days).await;
+        if run_retention(&self.store, sm.as_ref(), cfg.retention_days).await.is_err() {
+            self.report("Could not remove expired activity.");
+        }
     }
 }
 
 pub async fn background_loop(app: Arc<App>) {
-    let mut ticks = 0u64;
+    tauri::async_runtime::spawn(crate::intelligence::run(app.clone()));
+    crate::graph::spawn_workers(app.clone());
+    let background = app.clone();
+    // Cloud latency must not delay local recall, capture or scheduled reminders.
+    tauri::async_runtime::spawn(async move {
+        let mut rounds = 0u64;
+        loop {
+            tokio::time::sleep(Duration::from_millis(9600)).await;
+            let mut changes = background.changes.subscribe();
+            if !background.store.capturing() {continue;}
+            rounds += 1;
+            tokio::select! {
+                biased;
+                _ = changes.changed() => {},
+                _ = async {
+                    background.summarize_and_ingest().await;
+                    if rounds % 250 == 0 {background.retention_job().await;}
+                } => {}
+            }
+        }
+    });
+    let mut ticks=0u64;
     loop {
-        ticks += 1;
-        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| app.capture_tick()));
-        if ticks % 8 == 0 {
-            app.summarize_and_ingest().await;
-            app.recommend_for_latest().await;
+        ticks+=1;
+        if app.store.capturing() {
+            let capture=app.clone();
+            if tokio::task::spawn_blocking(move || capture.capture_tick()).await.is_err() {
+                app.report("Window capture failed.");
+            }
         }
-        if ticks % 20 == 0 {
-            let _ = app.fire_due_reminders();
-        }
-        if ticks % 2000 == 0 {
-            app.retention_job().await;
-        }
+        if ticks % 20 == 0 { app.fire_due_reminders(); }
         tokio::time::sleep(Duration::from_millis(1200)).await;
     }
 }
@@ -531,6 +918,13 @@ pub async fn background_loop(app: Arc<App>) {
 #[cfg(test)]
 mod tests {
     use crate::domain::is_nvidia_free_model;
+
+    #[test]
+    fn browsers_require_companion() {
+        assert!(super::browser_process("CHROME.EXE"));
+        assert!(super::browser_process("msedge.exe"));
+        assert!(!super::browser_process("notepad.exe"));
+    }
 
     #[test]
     fn nvidia_models_excluded() {
@@ -543,5 +937,253 @@ mod tests {
         assert!(crate::pipeline::App::is_self_window("secondmemory.exe", "Inbox"));
         assert!(crate::pipeline::App::is_self_window("msedge.exe", "Second Memory"));
         assert!(!crate::pipeline::App::is_self_window("OUTLOOK.EXE", "Inbox"));
+    }
+
+    #[test]
+    fn browser_to_local_widget_after_restart_without_keys() {
+        use crate::sources::{observation_from_browser, BrowserFrameIn};
+        use chrono::Duration;
+        let dir = tempfile::tempdir().unwrap();
+        let start = chrono::Utc::now() - Duration::minutes(4);
+        let frame = |title: &str, text: &str, url: &str| {
+            observation_from_browser(BrowserFrameIn {
+                title: Some(title.into()), url: Some(url.into()),
+                visible_text: Some(text.into()), ..Default::default()
+            }, &[]).unwrap()
+        };
+        {
+            let app = super::App::open(dir.path().into());
+            let source = frame("Project Beacon - README", "Beacon helps stores forecast inventory and prevent supply shortages.", "https://github.com/fixture/beacon");
+            app.observe_at(source.clone(), app.changes.subscribe(), start);
+            assert_eq!(app.store.episode_count(),0);
+            app.store.set_kv("consented","1").unwrap();
+            app.store.set_kv("paused","0").unwrap();
+            app.observe_at(source.clone(), app.changes.subscribe(), start);
+            app.observe_at(source.clone(), app.changes.subscribe(), start+Duration::seconds(2));
+            app.observe_at(source.clone(), app.changes.subscribe(), start+Duration::seconds(3));
+            app.observe_at(source, app.changes.subscribe(), start+Duration::seconds(5));
+            assert_eq!(app.store.episode_count(),1);
+            assert!(app.widget.lock().unwrap().recall.is_none());
+        }
+        let app = super::App::open(dir.path().into());
+        let compose = frame("New message - Gmail", "Cold email to stores about supply shortages and inventory", "https://mail.example/");
+        app.observe_at(compose.clone(),app.changes.subscribe(),start+Duration::minutes(2));
+        assert!(app.widget.lock().unwrap().recall.is_none());
+        app.observe_at(compose.clone(),app.changes.subscribe(),start+Duration::seconds(123));
+        let hit = app.widget.lock().unwrap().recall.clone().unwrap();
+        assert_eq!(hit.memory.name,"beacon");
+        assert!(hit.memory.sources[0].detail.contains("forecast inventory"));
+        app.handle_recall(&hit.memory.id,false).unwrap();
+        assert!(app.widget.lock().unwrap().recall.is_none());
+        app.leave_context();
+        app.observe_at(compose.clone(),app.changes.subscribe(),start+Duration::seconds(130));
+        app.observe_at(compose,app.changes.subscribe(),start+Duration::seconds(133));
+        assert!(app.widget.lock().unwrap().recall.is_none());
+        assert_eq!(app.store.local_library().unwrap().len(),1);
+        assert_eq!(app.store.episode_count(),2);
+        assert!(app.store.queued_ingest().is_empty());
+        assert!(app.chain().providers.is_empty());
+    }
+
+    #[tokio::test]
+    async fn openrouter_fetch_select_and_summarize_end_to_end() {
+        use crate::domain::Episode;
+        use std::sync::{Arc, Mutex};
+
+        #[derive(Clone, Debug)]
+        struct Captured {
+            method: String,
+            url: String,
+            headers: Vec<(String, String)>,
+            body: String,
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let app = super::App::open(dir.path().to_path_buf());
+        assert_eq!(
+            app.fetch_openrouter_models().await.unwrap_err(),
+            "Save an OpenRouter key first."
+        );
+
+        let server = Arc::new(tiny_http::Server::http("127.0.0.1:0").unwrap());
+        let port = server.server_addr().to_ip().unwrap().port();
+        let captured = Arc::new(Mutex::new(Vec::<Captured>::new()));
+        let server_thread = server.clone();
+        let cap = captured.clone();
+        let handle = std::thread::spawn(move || {
+            for _ in 0..2 {
+                let Ok(Some(mut req)) =
+                    server_thread.recv_timeout(std::time::Duration::from_secs(15))
+                else {
+                    break;
+                };
+                let method = req.method().as_str().to_string();
+                let url = req.url().to_string();
+                let headers = req
+                    .headers()
+                    .iter()
+                    .map(|h| {
+                        (
+                            h.field.as_str().as_str().to_ascii_lowercase(),
+                            h.value.as_str().to_string(),
+                        )
+                    })
+                    .collect::<Vec<_>>();
+                let mut body = String::new();
+                let _ = req.as_reader().read_to_string(&mut body);
+                cap.lock().unwrap().push(Captured {
+                    method: method.clone(),
+                    url: url.clone(),
+                    headers,
+                    body,
+                });
+                let payload = if method == "GET" && url == "/api/v1/models" {
+                    serde_json::json!({
+                        "data": [
+                            {"id": "mock/text-only", "context_length": 4096,
+                             "architecture": {"modality": "text->text"}},
+                            {"id": "mock/audio-only", "name": "Audio",
+                             "architecture": {"output_modalities": ["audio"]}},
+                            {"id": "mock/vision", "name": "Vision", "context_length": 8192,
+                             "architecture": {"modality": "text+image->text",
+                                              "input_modalities": ["text", "image"],
+                                              "output_modalities": ["text"]}}
+                        ]
+                    })
+                    .to_string()
+                } else {
+                    let summaries = serde_json::json!({
+                        "episodes": [{
+                            "id": "e1",
+                            "summary": "e2e summary",
+                            "entities": [],
+                            "time_commitments": [],
+                            "durable_candidates": []
+                        }]
+                    })
+                    .to_string();
+                    serde_json::json!({
+                        "choices": [{"message": {"role": "assistant", "content": summaries}}]
+                    })
+                    .to_string()
+                };
+                let ct = tiny_http::Header::from_bytes(
+                    &b"Content-Type"[..],
+                    &b"application/json"[..],
+                )
+                .unwrap();
+                let _ = req.respond(
+                    tiny_http::Response::from_string(payload).with_header(ct),
+                );
+            }
+        });
+
+        let mut cfg = crate::domain::AppConfig::default();
+        cfg.openrouter_base_url = format!("http://127.0.0.1:{port}/api/v1");
+        app.store.save_config(&cfg).unwrap();
+        app.save_key("openrouter", "sk-or-test").unwrap();
+
+        assert_eq!(
+            app.set_openrouter_model("   ", None).unwrap_err(),
+            "Choose an OpenRouter model first."
+        );
+        // Selecting an existing entry without supports_images preserves its flag.
+        app.set_openrouter_model("openai/gpt-4o-mini", None).unwrap();
+        let preserved = app.store.load_config();
+        assert_eq!(
+            preserved.selected_openrouter_model.as_deref(),
+            Some("openai/gpt-4o-mini")
+        );
+        assert!(preserved
+            .openrouter_models
+            .iter()
+            .find(|m| m.id == "openai/gpt-4o-mini")
+            .unwrap()
+            .supports_images);
+
+        app.set_openrouter_model("mock/chosen-model", Some(false))
+            .unwrap();
+        let saved = app.store.load_config();
+        assert_eq!(
+            saved.selected_openrouter_model.as_deref(),
+            Some("mock/chosen-model")
+        );
+        let entry = saved
+            .openrouter_models
+            .iter()
+            .find(|m| m.id == "mock/chosen-model")
+            .expect("chosen model persisted");
+        assert!(!entry.supports_images);
+        {
+            let w = app.widget.lock().unwrap();
+            assert_eq!(w.provider, "openrouter");
+            assert_eq!(w.quota_note, "OpenRouter model: mock/chosen-model");
+        }
+
+        app.store
+            .insert_episode(&Episode {
+                id: "e1".into(),
+                started_at: chrono::Utc::now().to_rfc3339(),
+                ended_at: chrono::Utc::now().to_rfc3339(),
+                app: "chrome.exe".into(),
+                window_title: "Example".into(),
+                url: None,
+                domain: None,
+                text: "Working on the quarterly report".into(),
+                headings: vec![],
+                observation_ids: vec![],
+                content_hash: "e1-hash".into(),
+                summary: None,
+                ingested: false,
+            })
+            .unwrap();
+
+        let models = app.fetch_openrouter_models().await.unwrap();
+        let ids: Vec<&str> = models.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(ids, vec!["mock/text-only", "mock/vision"]);
+        assert!(!models[0].supports_images);
+        assert!(models[1].supports_images);
+        assert_eq!(models[1].context_length, Some(8192));
+
+        app.summarize_and_ingest().await;
+        handle.join().unwrap();
+
+        let pending = app.store.pending_ingest();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].id, "e1");
+        assert_eq!(
+            pending[0].summary.as_ref().unwrap().summary,
+            "e2e summary"
+        );
+
+        let cap = captured.lock().unwrap();
+        assert_eq!(cap.len(), 2, "expected models fetch and one chat completion");
+        let hdr = |req: &Captured, name: &str| {
+            req.headers
+                .iter()
+                .find(|(k, _)| k == name)
+                .map(|(_, v)| v.clone())
+        };
+        assert_eq!(cap[0].method, "GET");
+        assert_eq!(cap[0].url, "/api/v1/models");
+        assert_eq!(hdr(&cap[0], "authorization").as_deref(), Some("Bearer sk-or-test"));
+        assert_eq!(
+            hdr(&cap[0], "http-referer").as_deref(),
+            Some("https://github.com/secondmemory")
+        );
+        assert_eq!(hdr(&cap[0], "x-title").as_deref(), Some("Second Memory"));
+
+        assert_eq!(cap[1].method, "POST");
+        assert_eq!(cap[1].url, "/api/v1/chat/completions");
+        assert_eq!(hdr(&cap[1], "authorization").as_deref(), Some("Bearer sk-or-test"));
+        assert_eq!(
+            hdr(&cap[1], "http-referer").as_deref(),
+            Some("https://github.com/secondmemory")
+        );
+        assert_eq!(hdr(&cap[1], "x-title").as_deref(), Some("Second Memory"));
+        let body: serde_json::Value = serde_json::from_str(&cap[1].body).unwrap();
+        assert_eq!(body["model"], "mock/chosen-model");
+        let prompt = body["messages"][0]["content"].as_str().unwrap();
+        assert!(prompt.contains("e1"));
     }
 }

@@ -1,6 +1,72 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { shouldSkip } from "../extract.mjs";
+import { readFileSync } from "node:fs";
+import vm from "node:vm";
+const load = file => readFileSync(new URL("../" + file, import.meta.url), "utf8");
+const ctx = vm.createContext({});
+vm.runInContext(load("extract.js"), ctx);
+const {shouldSkip, eligible, visibleElement} = ctx;
+
+test("requires visible focused page and rejects hidden elements", () => {
+  assert.equal(eligible({visibilityState:"hidden", hasFocus:()=>true, body:{}}), false);
+  assert.equal(eligible({visibilityState:"visible", hasFocus:()=>false, body:{}}), false);
+  assert.equal(visibleElement({tagName:"P", getAttribute:()=>null, checkVisibility:()=>false}), false);
+});
+
+test("same node count with new text sends a new frame, identical text does not", async () => {
+  const frames = [];
+  let text = "one";
+  const env = vm.createContext({
+    document:{addEventListener(){}}, setInterval(){}, addEventListener(){},
+    eligible:()=>true, extract:()=>({nodes:[{text}]}),
+    chrome:{runtime:{sendMessage:async m=>m.type==="status" ? "session" : frames.push(m.payload)}}
+  });
+  vm.runInContext(load("content.js"), env);
+  await new Promise(resolve=>setImmediate(resolve));
+  await env.sample();
+  text="two";
+  await env.sample();
+  assert.deepEqual(frames.map(f=>f.nodes[0].text), ["one","two"]);
+});
+
+test("a paused desktop prevents extraction and resuming resends unchanged text", async () => {
+  let session = null;
+  let reads = 0;
+  const frames = [];
+  const env = vm.createContext({
+    document: {addEventListener() {}}, setInterval() {}, addEventListener() {},
+    eligible: () => true,
+    extract: () => { reads++; return {nodes: [{text: "same"}]}; },
+    chrome: {runtime: {sendMessage: async msg => {
+      if (msg.type === "status") return session;
+      frames.push(msg.session);
+      return true;
+    }}}
+  });
+  vm.runInContext(load("content.js"), env);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(reads, 0);
+  session = "first";
+  await env.sample();
+  session = null;
+  await env.sample();
+  assert.equal(reads, 1);
+  session = "second";
+  await env.sample();
+  assert.deepEqual(frames, ["first", "second"]);
+});
+
+test("the service worker rejects inactive tabs and unfocused windows before native messaging", async () => {
+  const env = vm.createContext({chrome: {
+    runtime: {onMessage: {addListener() {}}, connectNative: () => assert.fail("native port opened")},
+    windows: {get: async () => ({focused: false})}
+  }});
+  vm.runInContext(load("background.js"), env);
+  for (const active of [false, true]) {
+    const sender = {tab: {active, windowId: 9}, frameId: 0};
+    assert.equal(await env.forward({type: "status"}, sender), false);
+  }
+});
 
 test("skips inputs, textareas, contenteditable, password types", () => {
   assert.equal(shouldSkip({ tagName: "INPUT", getAttribute: (k) => (k === "type" ? "password" : null) }), true);

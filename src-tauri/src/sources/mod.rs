@@ -5,7 +5,7 @@ mod screenshot;
 mod uia;
 
 pub use foreground::foreground_window;
-pub use native_inbox::{observation_if_any, spawn_inbox};
+pub use native_inbox::{Inbox, spawn_inbox};
 pub use ocr::ocr_png;
 pub use screenshot::{capture_foreground_png, perceptual_hash_png};
 pub use uia::uia_visible_text;
@@ -18,6 +18,7 @@ use serde::Deserialize;
 
 #[derive(Debug, Clone, Deserialize, Default)]
 pub struct BrowserFrameIn {
+    pub session: Option<String>,
     pub url: Option<String>,
     pub title: Option<String>,
     pub headings: Option<Vec<String>>,
@@ -131,6 +132,7 @@ mod tests {
     #[test]
     fn browser_drops_input_nodes() {
         let frame = BrowserFrameIn {
+            session: None,
             url: Some("https://ok.test/login".into()),
             title: Some("Login".into()),
             headings: Some(vec!["Sign in".into()]),
@@ -155,6 +157,7 @@ mod tests {
                 },
             ]),
         };
+        assert!(observation_from_browser(frame.clone(), &["ok.test".into()]).is_none());
         let obs = observation_from_browser(frame, &[]).unwrap();
         assert!(obs.visible_text.contains("Sign in"));
         assert!(obs.visible_text.contains("Welcome back"));

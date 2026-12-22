@@ -3,6 +3,10 @@ mod contracts;
 mod corpus;
 mod crypto;
 mod domain;
+mod memory;
+mod learning;
+mod intelligence;
+mod graph;
 mod episodes;
 mod filter;
 mod models;
@@ -29,7 +33,7 @@ fn widget_state(state: State<AppState>) -> domain::WidgetState {
 fn consent(state: State<AppState>) -> Result<(), String> {
     state.0.store.set_kv("consented", "1").map_err(|e| e.to_string())?;
     state.0.store.set_kv("paused", "0").map_err(|e| e.to_string())?;
-    state.0.refresh_widget();
+    state.0.reset_capture();
     Ok(())
 }
 
@@ -40,7 +44,7 @@ fn set_paused(state: State<AppState>, paused: bool) -> Result<(), String> {
         .store
         .set_kv("paused", if paused { "1" } else { "0" })
         .map_err(|e| e.to_string())?;
-    state.0.refresh_widget();
+    state.0.reset_capture();
     Ok(())
 }
 
@@ -49,6 +53,7 @@ fn save_keys(
     state: State<AppState>,
     zen: Option<String>,
     gemini: Option<String>,
+    openrouter: Option<String>,
     supermemory: Option<String>,
 ) -> Result<(), String> {
     if let Some(z) = zen.filter(|s| !s.is_empty()) {
@@ -57,23 +62,29 @@ fn save_keys(
     if let Some(g) = gemini.filter(|s| !s.is_empty()) {
         state.0.save_key("gemini", &g)?;
     }
+    if let Some(o) = openrouter.filter(|s| !s.is_empty()) {
+        state.0.save_key("openrouter", &o)?;
+    }
     if let Some(s) = supermemory.filter(|s| !s.is_empty()) {
         state.0.save_key("sm", &s)?;
     }
+    *state.0.profile.lock().unwrap() = None;
+    state.0.reset_capture();
     Ok(())
 }
 
 #[tauri::command]
 fn add_denylist(state: State<AppState>, entry: String) -> Result<(), String> {
-    state.0.store.add_denylist(&entry).map_err(|e| e.to_string())?;
-    state.0.refresh_widget();
+    if entry.trim().is_empty() { return Err("Enter a site or application name.".into()); }
+    state.0.store.add_denylist(entry.trim()).map_err(|e| e.to_string())?;
+    state.0.reset_capture();
     Ok(())
 }
 
 #[tauri::command]
 fn remove_denylist(state: State<AppState>, entry: String) -> Result<(), String> {
     state.0.store.remove_denylist(&entry).map_err(|e| e.to_string())?;
-    state.0.refresh_widget();
+    state.0.reset_capture();
     Ok(())
 }
 
@@ -117,8 +128,52 @@ async fn approve_memory(state: State<'_, AppState>, content: String, kind: Strin
 }
 
 #[tauri::command]
+fn local_memories(state: State<AppState>) -> Result<Vec<memory::Memory>, String> {
+    if !state.0.store.consented() {return Ok(vec![]);}
+    state.0.store.local_library().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn recall_feedback(state: State<AppState>, id: String, forget: bool) -> Result<(), String> {
+    state.0.handle_recall(&id, forget)
+}
+
+#[tauri::command]
+fn list_snapshots(state: State<AppState>, limit: Option<u32>) -> Result<Vec<domain::StoredSnapshot>, String> {
+    state
+        .0
+        .store
+        .recent_snapshots(limit.unwrap_or(25) as usize)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn clear_error(state: State<AppState>) {
+    state.0.widget.lock().unwrap().last_error.clear();
+}
+
+#[tauri::command]
 fn config(state: State<AppState>) -> domain::AppConfig {
     state.0.store.load_config()
+}
+
+#[tauri::command]
+async fn fetch_openrouter_models(
+    state: State<'_, AppState>,
+) -> Result<Vec<domain::OpenRouterModel>, String> {
+    App::fetch_openrouter_models(&state.0).await
+}
+
+#[tauri::command]
+fn set_openrouter_model(
+    state: State<AppState>,
+    model_id: String,
+    supports_images: Option<bool>,
+) -> Result<(), String> {
+    App::set_openrouter_model(&state.0, &model_id, supports_images)?;
+    state.0.changes.send_replace(());
+    state.0.refresh_widget();
+    Ok(())
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -145,7 +200,21 @@ pub fn run() {
             open_source,
             copy_value,
             approve_memory,
-            config
+            list_snapshots,
+            local_memories,
+            recall_feedback,
+            clear_error,
+            config,
+            fetch_openrouter_models,
+            intelligence::preview_recall,
+            graph::set_graph_enabled,
+            graph::remove_graph_source,
+            intelligence::intelligence_status,
+            intelligence::set_intelligence,
+            intelligence::test_intelligence,
+            intelligence::rate_recall,
+            intelligence::reset_learning,
+            set_openrouter_model
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
@@ -165,8 +234,8 @@ mod open {
     pub fn that(url: &str) -> std::io::Result<()> {
         #[cfg(windows)]
         {
-            std::process::Command::new("cmd")
-                .args(["/C", "start", "", url])
+            std::process::Command::new("explorer.exe")
+                .arg(url)
                 .spawn()?;
             Ok(())
         }

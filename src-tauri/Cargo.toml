@@ -8,7 +8,7 @@ default-run = "secondmemory"
 
 [lib]
 name = "secondmemory_lib"
-crate-type = ["lib", "cdylib", "staticlib"]
+crate-type = ["lib"]
 
 [[bin]]
 name = "secondmemory"
@@ -26,7 +26,7 @@ tauri = { version = "2", features = ["tray-icon"] }
 tauri-plugin-notification = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-rusqlite = { version = "0.32", features = ["bundled"] }
+rusqlite = { version = "0.32", features = ["bundled", "functions"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "blocking"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "net", "io-util"] }
 sha2 = "0.10"
@@ -57,7 +57,7 @@ windows = { version = "0.58", features = [
   "Globalization",
   "Storage_Streams",
 ] }
-winrt-notification = "0.5"
+winrt-notification = { package = "tauri-winrt-notification", version = "0.7" }
 
 [dev-dependencies]
 tempfile = "3"

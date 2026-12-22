@@ -38,7 +38,7 @@ pub async fn run_retention(store: &Store, sm: Option<&SuperMemory>, days: i64) -
     let cutoff = retention_cutoff(days, Utc::now());
     let ids = store.old_episode_ids(&cutoff);
     if let Some(sm) = sm {
-        let custom: Vec<String> = ids.iter().map(|id| format!("episode:{id}")).collect();
+        let custom: Vec<String> = ids.iter().flat_map(|id| [format!("episode:{id}"),format!("graph:{id}")]).collect();
         sm.delete_ids(&custom).await?;
     }
     let n = ids.len();
