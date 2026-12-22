@@ -117,7 +117,6 @@ fn show_no_activate(window: &WebviewWindow) {
     // Keep the user's typing window focused; the builder sets focused(false).
     #[cfg(windows)]
     {
-        use tauri::Manager as _;
         use windows::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_SHOWNOACTIVATE};
         if let Ok(hwnd) = window.hwnd() {
             unsafe {
