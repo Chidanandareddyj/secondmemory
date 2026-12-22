@@ -1,3 +1,72 @@
+/* Bundled paper fonts (SIL Open Font License 1.1), so the UI renders offline. */
+@font-face {
+  font-family: 'Instrument Serif';
+  font-style: italic;
+  font-weight: 400;
+  font-display: swap;
+  src: url(./assets/fonts/InstrumentSerif-400-italic.ttf) format('truetype');
+}
+@font-face {
+  font-family: 'Instrument Serif';
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url(./assets/fonts/InstrumentSerif-400-normal.ttf) format('truetype');
+}
+@font-face {
+  font-family: 'Nunito';
+  font-style: italic;
+  font-weight: 700;
+  font-display: swap;
+  src: url(./assets/fonts/Nunito-700-italic.ttf) format('truetype');
+}
+@font-face {
+  font-family: 'Nunito';
+  font-style: normal;
+  font-weight: 700;
+  font-display: swap;
+  src: url(./assets/fonts/Nunito-700-normal.ttf) format('truetype');
+}
+@font-face {
+  font-family: 'Nunito';
+  font-style: normal;
+  font-weight: 800;
+  font-display: swap;
+  src: url(./assets/fonts/Nunito-800-normal.ttf) format('truetype');
+}
+@font-face {
+  font-family: 'Nunito Sans';
+  font-style: italic;
+  font-weight: 400;
+  font-stretch: normal;
+  font-display: swap;
+  src: url(./assets/fonts/NunitoSans-400-italic.ttf) format('truetype');
+}
+@font-face {
+  font-family: 'Nunito Sans';
+  font-style: normal;
+  font-weight: 400;
+  font-stretch: normal;
+  font-display: swap;
+  src: url(./assets/fonts/NunitoSans-400-normal.ttf) format('truetype');
+}
+@font-face {
+  font-family: 'Nunito Sans';
+  font-style: normal;
+  font-weight: 700;
+  font-stretch: normal;
+  font-display: swap;
+  src: url(./assets/fonts/NunitoSans-700-normal.ttf) format('truetype');
+}
+@font-face {
+  font-family: 'Nunito Sans';
+  font-style: normal;
+  font-weight: 800;
+  font-stretch: normal;
+  font-display: swap;
+  src: url(./assets/fonts/NunitoSans-800-normal.ttf) format('truetype');
+}
+
 :root {
   --hero: #2f55d4;
   --hero2: #2344b8;
@@ -239,14 +308,14 @@ button:disabled { opacity: 0.55; cursor: default; }
 }
 .phd .hi {
   position: absolute;
-  left: 172px;
+  left: 184px;
   top: 52px;
   display: flex;
   flex-direction: column;
   gap: 3px;
-  right: 48px;
+  right: 10px;
 }
-.phd .hi .lbl { color: var(--hero); }
+.phd .hi .lbl { color: var(--hero); white-space: nowrap; }
 .phd .hi b {
   font-family: "Nunito", "Nunito Sans", sans-serif;
   font-weight: 800;
@@ -254,7 +323,7 @@ button:disabled { opacity: 0.55; cursor: default; }
   line-height: 1.05;
   letter-spacing: -0.3px;
 }
-.phd .hi span:last-child { font-size: 13px; color: var(--sub); }
+.phd .hi span:last-child { font-size: 13px; color: var(--sub); white-space: nowrap; }
 .phd .r {
   position: absolute;
   right: 14px;
@@ -303,8 +372,9 @@ button:disabled { opacity: 0.55; cursor: default; }
 .kv b { font-weight: 800; color: var(--hero); }
 .src { font-size: 12px; color: var(--sub); margin-top: 9px; }
 .src u { text-decoration: underline; text-underline-offset: 2px; color: var(--ink); }
-.acts { display: flex; gap: 7px; margin-top: 13px; align-items: center; flex-wrap: wrap; }
-.acts .dots { margin-left: auto; background: transparent; box-shadow: none; }
+.acts { display: flex; gap: 7px; margin-top: 13px; align-items: center; flex-wrap: nowrap; }
+.acts .dots { margin-left: 0; flex: none; background: transparent; box-shadow: none; }
+.acts .obtn { white-space: nowrap; }
 
 .strip {
   position: relative;
@@ -659,7 +729,7 @@ button:disabled { opacity: 0.55; cursor: default; }
   font-weight: 400;
 }
 .panel.sleep .phd .ch { left: 22px; height: 132px; bottom: 8px; }
-.panel.sleep .phd .hi { left: 186px; }
+.panel.sleep .phd .hi { left: 198px; }
 
 .empty {
   display: flex;
@@ -697,7 +767,7 @@ button:disabled { opacity: 0.55; cursor: default; }
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 20px;
+  padding: 14px;
 }
 .wel {
   width: 760px;
@@ -711,9 +781,9 @@ button:disabled { opacity: 0.55; cursor: default; }
   background-size: 18px 18px;
   border-radius: 34px;
   box-shadow: 0 24px 60px rgba(20, 30, 60, 0.30), 0 0 0 1px rgba(90, 70, 40, 0.10);
-  padding: 34px 38px 32px;
+  padding: 26px 34px 24px;
   display: grid;
-  grid-template-columns: 270px 1fr;
+  grid-template-columns: 250px minmax(0, 1fr);
   gap: 26px;
   position: relative;
 }
@@ -723,22 +793,23 @@ button:disabled { opacity: 0.55; cursor: default; }
   align-items: center;
   justify-content: center;
 }
-.wel .art img { width: 260px; filter: drop-shadow(0 6px 6px rgba(40, 30, 15, 0.14)); }
+.wel .art img { width: 230px; filter: drop-shadow(0 6px 6px rgba(40, 30, 15, 0.14)); }
 .wel h1 {
   font-family: "Nunito", "Nunito Sans", sans-serif;
   font-weight: 800;
-  font-size: 40px;
+  font-size: 36px;
   line-height: 1.02;
   letter-spacing: -0.8px;
   margin-top: 8px;
 }
 .wel .lbl { color: var(--hero); }
-.wel p { font-size: 14.5px; line-height: 1.5; margin-top: 12px; color: #3a3f5c; }
-.wel .warn { margin-top: 12px; }
+.wel p { font-size: 13.8px; line-height: 1.45; margin-top: 10px; color: #3a3f5c; }
+.wel .warn { margin-top: 10px; }
 .wel .warn p { margin: 0; font-size: 12.8px; color: #5a4a22; }
-.wel .ft { display: flex; align-items: center; gap: 14px; margin-top: 20px; flex-wrap: wrap; }
-.wel .ft .bpill { font-size: 14.5px; padding: 12px 20px; }
-.wel .lnk { font-size: 13px; font-weight: 800; color: var(--hero); display: inline-flex; align-items: center; gap: 3px; }
+.wel .ft { display: flex; align-items: center; gap: 10px; margin-top: 16px; flex-wrap: nowrap; }
+.wel .ft .lnk { white-space: nowrap; }
+.wel .ft .bpill { font-size: 13.5px; padding: 11px 16px; }
+.wel .lnk { font-size: 12.5px; font-weight: 800; color: var(--hero); display: inline-flex; align-items: center; gap: 3px; }
 .wel .px {
   position: absolute;
   right: 16px;
