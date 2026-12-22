@@ -16,8 +16,10 @@ mod reminders;
 mod sources;
 mod storage;
 mod supermemory;
+mod ui;
 
 use pipeline::App;
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use tauri::State;
 
@@ -184,7 +186,21 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_notification::init())
         .manage(AppState(app))
-        .setup(move |_app| {
+        .manage(ui::Ui::default())
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                api.prevent_close();
+                let _ = window.hide();
+            }
+            if let tauri::WindowEvent::Focused(false) = event {
+                if window.label() == "menu" {
+                    let _ = window.hide();
+                }
+            }
+        })
+        .on_tray_icon_event(|app, event| ui::on_tray(app, event))
+        .setup(move |app| {
+            ui::setup(app)?;
             tauri::async_runtime::spawn(pipeline::background_loop(bg));
             Ok(())
         })
@@ -214,10 +230,26 @@ pub fn run() {
             intelligence::test_intelligence,
             intelligence::rate_recall,
             intelligence::reset_learning,
-            set_openrouter_model
+            set_openrouter_model,
+            ui::ui_ignore_popup,
+            ui::ui_popup_copied,
+            ui::ui_open_panel,
+            ui::ui_close_panel,
+            ui::ui_open_settings,
+            ui::ui_close_welcome,
+            ui::ui_after_consent,
+            ui::ui_hide_menu,
+            ui::ui_quit
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(|_app, event| {
+            if let tauri::RunEvent::ExitRequested { api, .. } = event {
+                if !ui::QUIT.load(Ordering::SeqCst) {
+                    api.prevent_exit();
+                }
+            }
+        });
 }
 
 fn dirs_data() -> std::path::PathBuf {

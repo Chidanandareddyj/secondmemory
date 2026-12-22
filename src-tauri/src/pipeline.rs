@@ -171,7 +171,7 @@ impl App {
     pub fn is_self_window(app: &str, title: &str) -> bool {
         let a = app.to_lowercase();
         let t = title.to_lowercase();
-        a.contains("secondmemory") || t == "second memory"
+        a.contains("secondmemory") || t == "second memory" || t.starts_with("second memory")
     }
 
     pub fn capture_tick(&self) -> Option<Episode> {
