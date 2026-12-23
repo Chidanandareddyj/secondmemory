@@ -38,6 +38,16 @@ pub struct Recall {
     pub ai: bool,
 }
 
+/// One word-match candidate with the signals behind its score.
+#[derive(Debug, Clone)]
+pub(crate) struct LexCandidate {
+    pub score: i32,
+    pub returning: bool,
+    pub pending: bool,
+    pub named: bool,
+    pub recall: Recall,
+}
+
 #[derive(Serialize, Deserialize)]
 pub(crate) struct Evidence {
     pub(crate) name: String,
@@ -618,6 +628,27 @@ impl Store {
     }
 
     pub fn recall(&self, activity: &Episode, now: DateTime<Utc>) -> Result<Option<Recall>> {
+        self.recall_scored(activity, now, None)
+    }
+
+    /// Word-match candidates without choosing, cooling down or recording anything.
+    /// Used by the combined ranker and by evaluation.
+    pub(crate) fn lexical_candidates(
+        &self,
+        activity: &Episode,
+        now: DateTime<Utc>,
+    ) -> Result<Vec<LexCandidate>> {
+        let mut out = Vec::new();
+        self.recall_scored(activity, now, Some(&mut out))?;
+        Ok(out)
+    }
+
+    fn recall_scored(
+        &self,
+        activity: &Episode,
+        now: DateTime<Utc>,
+        collect: Option<&mut Vec<LexCandidate>>,
+    ) -> Result<Option<Recall>> {
         if !self.capturing()
             || self.cooling("all", now)
             || denylist_hit(&self.denylist(), &activity.app, activity.url.as_deref())
@@ -661,7 +692,8 @@ impl Store {
             activity.headings.join(" ")
         ));
         let observing = extract(activity).map(|e| topic_id(&e.kind, &e.name));
-        let mut ranks = Vec::new();
+        let mut ranks: Vec<(i32, Recall)> = Vec::new();
+        let mut cands: Vec<LexCandidate> = Vec::new();
         let preferences = self.learning();
         for (memory, keywords) in self.topics(now)? {
             let weight = preferences.get(&memory.kind).copied().unwrap_or_default();
@@ -781,6 +813,17 @@ impl Store {
                 + usize::from(fresh)
                 + usize::from(repeated);
             // A preference can break ties among plausible matches, never create relevance.
+            cands.push(LexCandidate {
+                score: score as i32 + 2 * weight,
+                returning,
+                pending,
+                named,
+                recall: Recall {
+                    memory: memory.clone(),
+                    reason: reason.clone(),
+                    ai: false,
+                },
+            });
             ranks.push((
                 score as i32 + 2 * weight,
                 Recall {
@@ -789,6 +832,10 @@ impl Store {
                     ai: false,
                 },
             ));
+        }
+        if let Some(out) = collect {
+            *out = cands;
+            return Ok(None);
         }
         ranks.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
         if ranks.len() > 1 && ranks[0].0 <= ranks[1].0 + 1 {

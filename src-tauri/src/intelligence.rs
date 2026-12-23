@@ -108,6 +108,9 @@ pub fn rate_recall(state: State<AppState>, id: String, useful: bool) -> Result<(
     app.store
         .learn_kind(&card.memory.kind, useful)
         .map_err(|e| e.to_string())?;
+    let _ = app
+        .store
+        .note_local_feedback(id.as_str(), if useful { "useful" } else { "wrong" });
     w.recall = None;
     drop(w);
     app.ui_wake.notify_one();

@@ -5,6 +5,7 @@ mod crypto;
 mod domain;
 mod memory;
 mod memory_graph;
+mod local_rank;
 mod learning;
 mod intelligence;
 mod graph;

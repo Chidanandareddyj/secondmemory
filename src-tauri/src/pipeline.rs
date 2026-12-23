@@ -146,6 +146,7 @@ impl App {
         if forget {
             self.store.forget_topic(id)
         } else {
+            let _ = self.store.note_local_feedback(id, "dismissed");
             self.store.snooze_topic(id, Utc::now(), chrono::Duration::days(1))
         }.map_err(|e| e.to_string())?;
         let mut w = self.widget.lock().unwrap();
@@ -343,15 +344,8 @@ impl App {
 
     /// Word matching first, then the local memory graph.
     fn lookup(&self, ep: &Episode, now: chrono::DateTime<Utc>) -> Option<crate::memory::Recall> {
-        let recall = self.store.recall(ep, now).unwrap_or_else(|_| {
+        self.store.recommend_local(ep, now).unwrap_or_else(|_| {
             self.report("Could not read local memories.");
-            None
-        });
-        if recall.is_some() {
-            return recall;
-        }
-        self.store.graph_recall(ep, now, None).unwrap_or_else(|_| {
-            self.report("Could not read the local memory graph.");
             None
         })
     }

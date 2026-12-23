@@ -466,7 +466,7 @@ impl Store {
         Ok(ids.len())
     }
 
-    fn budget_times(&self, now: DateTime<Utc>) -> Vec<String> {
+    pub(crate) fn budget_times(&self, now: DateTime<Utc>) -> Vec<String> {
         let list: Vec<String> = self
             .get_kv(BUDGET_KEY)
             .ok()
@@ -489,6 +489,16 @@ impl Store {
         activity: &Episode,
         now: DateTime<Utc>,
         lexical: Option<&Recall>,
+    ) -> Result<Option<Recall>> {
+        self.graph_recall_mode(activity, now, lexical, false)
+    }
+
+    fn graph_recall_mode(
+        &self,
+        activity: &Episode,
+        now: DateTime<Utc>,
+        lexical: Option<&Recall>,
+        dry: bool,
     ) -> Result<Option<Recall>> {
         if lexical.is_some()
             || !self.capturing()
@@ -573,12 +583,40 @@ impl Store {
             reason: reason(best.via, &memory.name, *pending),
             ai: false,
         };
+        if dry {
+            return Ok(Some(recall));
+        }
         self.snooze_topic(&memory.id, now, Duration::hours(4))?;
         self.snooze_topic("all", now, Duration::minutes(5))?;
         let mut times = self.budget_times(now);
         times.push(now.to_rfc3339());
         self.set_kv(BUDGET_KEY, &serde_json::to_string(&times).unwrap_or_default())?;
         Ok(Some(recall))
+    }
+
+    /// The card the previous engine (word matching, then graph fallback) would
+    /// show, without cooling down or spending budget. For evaluation only.
+    #[cfg(test)]
+    pub(crate) fn previous_engine(
+        &self,
+        activity: &Episode,
+        now: DateTime<Utc>,
+    ) -> Result<Option<Recall>> {
+        let lex = pick_lexical(self, self.lexical_candidates(activity, now)?, now);
+        if lex.is_some() {
+            return Ok(lex);
+        }
+        self.graph_recall_mode(activity, now, None, true)
+    }
+
+    pub(crate) fn graph_budget_full(&self, now: DateTime<Utc>) -> bool {
+        self.budget_times(now).len() >= HOURLY_BUDGET
+    }
+
+    pub(crate) fn graph_budget_spend(&self, now: DateTime<Utc>) -> Result<()> {
+        let mut times = self.budget_times(now);
+        times.push(now.to_rfc3339());
+        self.set_kv(BUDGET_KEY, &serde_json::to_string(&times).unwrap_or_default())
     }
 
     /// Node and edge counts, for tests.
@@ -593,6 +631,24 @@ impl Store {
             .unwrap_or(0);
         (n, e)
     }
+}
+
+/// Same choice rules as word-match recall, without side effects.
+#[cfg(test)]
+fn pick_lexical(
+    store: &Store,
+    mut cands: Vec<crate::memory::LexCandidate>,
+    now: DateTime<Utc>,
+) -> Option<Recall> {
+    cands.sort_by_key(|c| std::cmp::Reverse(c.score));
+    if cands.len() > 1 && cands[0].score <= cands[1].score + 1 {
+        return None;
+    }
+    let best = cands.into_iter().next()?;
+    if store.cooling(&best.recall.memory.id, now) {
+        return None;
+    }
+    Some(best.recall)
 }
 
 #[cfg(test)]

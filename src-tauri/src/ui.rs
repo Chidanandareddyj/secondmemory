@@ -385,6 +385,9 @@ pub fn sync(app: &AppHandle) {
 
     if let Some(at) = *ui.shown_at.lock().unwrap() {
         if at.elapsed() >= Duration::from_millis(POPUP_IGNORE_MS) {
+            if let Some(topic) = id.strip_prefix("local:") {
+                let _ = state.0.store.note_local_feedback(topic, "ignored");
+            }
             *ui.ignored_id.lock().unwrap() = Some(id);
             *ui.shown_at.lock().unwrap() = None;
             hide(app, "popup");
@@ -490,6 +493,9 @@ pub fn on_tray(app: &AppHandle, event: TrayIconEvent) {
 #[tauri::command]
 pub fn ui_ignore_popup(app: AppHandle, ui: State<Ui>, state: State<AppState>) {
     if let Some(id) = current_id(&state) {
+        if let Some(topic) = id.strip_prefix("local:") {
+            let _ = state.0.store.note_local_feedback(topic, "dismissed");
+        }
         *ui.ignored_id.lock().unwrap() = Some(id);
     }
     *ui.shown_at.lock().unwrap() = None;
@@ -498,7 +504,10 @@ pub fn ui_ignore_popup(app: AppHandle, ui: State<Ui>, state: State<AppState>) {
 }
 
 #[tauri::command]
-pub fn ui_popup_copied(ui: State<Ui>) {
+pub fn ui_popup_copied(ui: State<Ui>, state: State<AppState>) {
+    if let Some(topic) = current_id(&state).as_deref().and_then(|id| id.strip_prefix("local:")) {
+        let _ = state.0.store.note_local_feedback(topic, "copied");
+    }
     *ui.copied_at.lock().unwrap() = Some(Instant::now());
     *ui.ignored_id.lock().unwrap() = None;
 }
