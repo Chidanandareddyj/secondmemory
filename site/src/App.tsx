@@ -411,9 +411,8 @@ export default function App() {
               you'd otherwise go looking for.
             </h1>
             <p className="lede">
-              The project you were halfway through, the decision you made last week, the small preference you mentioned
-              once. I stay in your Windows tray, notice what you work on, and bring the right detail back under your
-              cursor the moment you're writing about it again.
+              The project you left halfway, the decision from last week. I notice them from your Windows tray and bring
+              the right one back under your cursor.
             </p>
             <div className="hero-cta">
               <a className="bpill big" href={GH}>
