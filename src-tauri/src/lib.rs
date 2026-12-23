@@ -197,7 +197,7 @@ pub fn run() {
                 }
             }
         })
-        .on_tray_icon_event(|app, event| ui::on_tray(app, event))
+        .on_tray_icon_event(ui::on_tray)
         .setup(move |app| {
             ui::setup(app)?;
             tauri::async_runtime::spawn(pipeline::background_loop(bg));

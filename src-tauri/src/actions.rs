@@ -67,7 +67,7 @@ mod tests {
                 url: "https://ok.test".into()
             },
             None,
-            &[mem.clone()]
+            std::slice::from_ref(&mem)
         )
         .is_ok());
         assert!(validate_action(
@@ -75,7 +75,7 @@ mod tests {
                 url: "https://evil.test".into()
             },
             None,
-            &[mem.clone()]
+            std::slice::from_ref(&mem)
         )
         .is_err());
         assert!(validate_action(
@@ -83,7 +83,7 @@ mod tests {
                 value: "ABC-99".into()
             },
             None,
-            &[mem.clone()]
+            std::slice::from_ref(&mem)
         )
         .is_ok());
         assert!(validate_action(

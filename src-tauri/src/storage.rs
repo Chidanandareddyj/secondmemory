@@ -318,11 +318,11 @@ impl Store {
         for row in rows {
             let (id, started_at, ended_at, app, window_title, url, domain, text, summary_raw, ingested) = row?;
             let summary = summary_raw
-                .and_then(|raw| {
+                .map(|raw| {
                     if let Ok(parsed) = serde_json::from_str::<crate::domain::EpisodeSummary>(&raw) {
-                        Some(parsed.summary)
+                        parsed.summary
                     } else {
-                        Some(raw)
+                        raw
                     }
                 })
                 .map(|s| s.trim().to_string())
