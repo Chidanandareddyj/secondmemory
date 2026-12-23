@@ -488,18 +488,6 @@ body::before {
   pointer-events: none; opacity: 0; transform-origin: 0 0;
   will-change: transform;
 }
-.companion img {
-  display: block; width: 130px; height: auto;
-  filter: drop-shadow(0 6px 6px rgba(40, 30, 15, 0.16));
-  animation: floaty 5.5s ease-in-out infinite;
-}
-@keyframes pose-pop {
-  0% { scale: 1 1; }
-  35% { scale: 1.12 0.86; }
-  65% { scale: 0.94 1.08; }
-  100% { scale: 1 1; }
-}
-.companion img.pose-pop { animation: floaty 5.5s ease-in-out infinite, pose-pop 0.45s cubic-bezier(0.2, 1.4, 0.4, 1); }
 body.companion-on .anchor-static { visibility: hidden; }
 .section { position: relative; }
 .companion-perch { position: absolute; width: 108px; height: 96px; pointer-events: none; }
@@ -512,5 +500,15 @@ body.companion-on .anchor-static { visibility: hidden; }
 }
 @media (prefers-reduced-motion: reduce) {
   .companion { display: none; }
-  .companion img { animation: none; }
 }
+
+/* Animated vector Nimbus pieces */
+.companion .nc { display: block; overflow: visible; }
+.companion .nc g { transform-box: fill-box; }
+.nc-all { transform-origin: 50% 92%; }
+.nc-body { transform-origin: 50% 88%; }
+.nc-face, .nc-eyes, .nc-pupil, .nc-zzz { transform-origin: 50% 50%; }
+.nc-star { transform-origin: 50% 85%; }
+.nc-arm-l { transform-origin: 82% 22%; }
+.nc-arm-r { transform-origin: 18% 22%; }
+.nc-foot { transform-origin: 50% 18%; }

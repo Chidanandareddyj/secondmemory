@@ -150,6 +150,7 @@ function Demo() {
     setScene(key);
     setCopied(false);
     setIgnored(false);
+    if (SCENES[key].ticket) window.dispatchEvent(new CustomEvent("nimbus:curious"));
     setStatus(
       SCENES[key].ticket
         ? `I think ${SCENES[key].ticket!.title} fits here.`
@@ -170,6 +171,7 @@ function Demo() {
       /* clipboard may be unavailable; the demo state still shows */
     }
     setCopied(true);
+    window.dispatchEvent(new CustomEvent("nimbus:copy"));
     setStatus("Copied. Paste it wherever you like — I never send a message for you.");
   };
   const ignore = () => {
@@ -358,7 +360,7 @@ function PanelDemo() {
           <b>Local memories</b>, <b>Snapshots</b>, <b>Reminders</b> and the optional <b>Cloud</b> settings.
         </p>
         <p>Right-click for Open, Pause or Resume capture, Settings and Quit.</p>
-        <button className="obtn big" onClick={() => setPaused((v) => !v)} aria-pressed={paused}>
+        <button className="obtn big" onClick={() => { const v = !paused; setPaused(v); window.dispatchEvent(new CustomEvent(v ? "nimbus:sleepy" : "nimbus:wake")); }} aria-pressed={paused}>
           {paused ? "Resume capture" : "See the paused state"}
         </button>
       </div>
@@ -366,29 +368,143 @@ function PanelDemo() {
   );
 }
 
-const POSES: Record<string, string> = { hero, peek, p1, p2, p3, p4, p5, p6 };
+/* Animated Nimbus: a layered vector recreation of the painted art (cloud
+   body, blue underside, star tuft, glossy eyes, cheeks, arms, feet), each
+   piece animated procedurally — breathing, blinking, eye-tracking, hops
+   with squash-and-stretch, expressions. The static sections keep the
+   original painted PNGs; only the travelling companion is vector.
+   Enhancement only: no-JS / reduced-motion keep the static page. */
+function NimbusSvg() {
+  return (
+    <svg className="nc" viewBox="0 0 200 182" width="130" height="118" aria-hidden="true">
+      <defs>
+        <linearGradient id="nc-body" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stopColor="#ffffff" />
+          <stop offset="52%" stopColor="#fdfaf3" />
+          <stop offset="74%" stopColor="#dbe9f7" />
+          <stop offset="100%" stopColor="#a9c8ea" />
+        </linearGradient>
+        <radialGradient id="nc-cheek" cx="0.5" cy="0.5" r="0.5">
+          <stop offset="0%" stopColor="#f6c9a8" stopOpacity="0.55" />
+          <stop offset="100%" stopColor="#f6c9a8" stopOpacity="0" />
+        </radialGradient>
+        <linearGradient id="nc-star" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stopColor="#fff6e8" />
+          <stop offset="100%" stopColor="#d9c9ae" />
+        </linearGradient>
+      </defs>
+      <ellipse cx="100" cy="176" rx="52" ry="7" fill="rgba(40,55,90,.14)" />
+      <g className="nc-all">
+        <g className="nc-foot nc-foot-l">
+          <ellipse cx="72" cy="168" rx="19" ry="11" fill="#eef4fb" stroke="rgba(60,70,95,.35)" strokeWidth="1.6" />
+          <ellipse cx="72" cy="164" rx="12" ry="6" fill="#ffffff" />
+        </g>
+        <g className="nc-foot nc-foot-r">
+          <ellipse cx="130" cy="168" rx="19" ry="11" fill="#e8f1fa" stroke="rgba(60,70,95,.35)" strokeWidth="1.6" />
+          <ellipse cx="130" cy="164" rx="12" ry="6" fill="#ffffff" />
+        </g>
+        <g className="nc-arm nc-arm-l">
+          <ellipse cx="18" cy="118" rx="16" ry="22" fill="url(#nc-body)" stroke="rgba(60,70,95,.28)" strokeWidth="1.6" transform="rotate(24 24 118)" />
+        </g>
+        <g className="nc-arm nc-arm-r">
+          <ellipse cx="183" cy="116" rx="16" ry="22" fill="url(#nc-body)" stroke="rgba(60,70,95,.28)" strokeWidth="1.6" transform="rotate(-24 177 116)" />
+        </g>
+        <g className="nc-body">
+          <path
+            d="M100 12
+               C112 4 132 8 142 20 C158 16 174 28 176 44
+               C190 52 196 70 188 84 C198 98 194 118 182 126
+               C188 144 174 158 156 160 L48 160 C30 158 16 144 22 128
+               C8 118 8 96 20 86 C10 70 18 50 34 44
+               C38 26 56 16 70 22 C76 10 90 6 100 12 Z"
+            fill="url(#nc-body)"
+            stroke="rgba(60,70,95,.32)"
+            strokeWidth="1.8"
+            strokeLinejoin="round"
+          />
+          <ellipse cx="66" cy="52" rx="34" ry="20" fill="#ffffff" opacity="0.75" />
+          <ellipse cx="140" cy="66" rx="24" ry="15" fill="#ffffff" opacity="0.55" />
+          <path d="M30 128 C60 142 140 142 172 126 C176 144 164 158 146 160 L56 160 C38 158 26 144 30 128 Z" fill="#9ec2e8" opacity="0.55" />
+        </g>
+        <g className="nc-star">
+          <path
+            d="M52 22 L58 36 L73 37 L62 46 L66 60 L52 52 L39 60 L43 46 L32 37 L47 36 Z"
+            fill="url(#nc-star)"
+            stroke="rgba(90,80,60,.4)"
+            strokeWidth="1.6"
+            strokeLinejoin="round"
+          />
+          <path d="M43 46 L52 52 L66 60 L62 46 L73 37 L58 36 L52 22 L52 52 Z" fill="#8fa3ba" opacity="0.35" />
+        </g>
+        <g className="nc-face">
+          <ellipse cx="52" cy="122" rx="15" ry="10" fill="url(#nc-cheek)" />
+          <ellipse cx="150" cy="122" rx="15" ry="10" fill="url(#nc-cheek)" />
+          <g className="nc-eyes">
+            <g className="nc-eye nc-eye-l">
+              <ellipse cx="74" cy="102" rx="15" ry="17" fill="#14161f" />
+              <ellipse cx="74" cy="113" rx="12" ry="6.5" fill="#5d718c" opacity="0.8" />
+              <g className="nc-pupil">
+                <circle cx="80" cy="97" r="4.6" fill="#ffffff" />
+                <circle cx="70" cy="103" r="2" fill="#ffffff" opacity="0.9" />
+              </g>
+            </g>
+            <g className="nc-eye nc-eye-r">
+              <ellipse cx="129" cy="102" rx="15" ry="17" fill="#14161f" />
+              <ellipse cx="129" cy="113" rx="12" ry="6.5" fill="#5d718c" opacity="0.8" />
+              <g className="nc-pupil">
+                <circle cx="131" cy="97" r="4.6" fill="#ffffff" />
+                <circle cx="121" cy="103" r="2" fill="#ffffff" opacity="0.9" />
+              </g>
+            </g>
+          </g>
+          <g className="nc-eyes-happy" opacity="0">
+            <path d="M63 106 Q76 92 89 106" fill="none" stroke="#14161f" strokeWidth="4.4" strokeLinecap="round" />
+            <path d="M114 106 Q127 92 140 106" fill="none" stroke="#14161f" strokeWidth="4.4" strokeLinecap="round" />
+          </g>
+          <path className="nc-mouth-smile" d="M94 118 Q101 124 108 118" fill="none" stroke="#3a4157" strokeWidth="3" strokeLinecap="round" />
+          <g className="nc-mouth-open" opacity="0">
+            <path d="M92 116 Q101 132 110 116 Q101 121 92 116 Z" fill="#4a3a3a" />
+            <ellipse cx="101" cy="122" rx="4.4" ry="2.6" fill="#e88a8a" />
+          </g>
+        </g>
+        <g className="nc-zzz" opacity="0" fill="#2f55d4" fontFamily="Nunito, sans-serif" fontWeight="800">
+          <text className="nc-z1" x="158" y="52" fontSize="17">z</text>
+          <text className="nc-z2" x="172" y="36" fontSize="13">z</text>
+        </g>
+      </g>
+    </svg>
+  );
+}
 
-/* One Nimbus travels with the scroll and docks into the spot each static
-   Nimbus used to occupy (data-anchor), swapping pose per section. The demo
-   and panel mockups keep their own internal poses; the companion perches
-   beside those sections instead. Enhancement only: without JS, or with
-   reduced motion, the static images stay exactly as they were. */
+type Expr = "normal" | "happy" | "curious" | "sleepy" | "wave";
+const POSE_EXPR: Record<string, Expr> = {
+  hero: "wave", p2: "curious", p1: "normal", p3: "curious", p6: "sleepy", peek: "normal",
+};
+
 function Companion() {
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
     const el = ref.current;
     if (!el) return;
-    const img = el.querySelector("img")!;
-    Object.values(POSES).forEach((src) => { const i = new Image(); i.src = src; });
+    const q = (s: string) => el.querySelector<SVGGElement>(s)!;
+    const all = q(".nc-all"), body = q(".nc-body"), face = q(".nc-face"),
+      eyes = q(".nc-eyes"), eyesHappy = q(".nc-eyes-happy"),
+      mouthSmile = q(".nc-mouth-smile"), mouthOpen = q(".nc-mouth-open"),
+      armL = q(".nc-arm-l"), armR = q(".nc-arm-r"),
+      footL = q(".nc-foot-l"), footR = q(".nc-foot-r"),
+      star = q(".nc-star"), zzz = q(".nc-zzz");
+    const pupils = Array.from(el.querySelectorAll<SVGGElement>(".nc-pupil"));
     document.body.classList.add("companion-on");
 
-    type Key = { s: number; x: number; y: number; w: number; pose: string; docTop: number };
+    type Key = { s: number; x: number; y: number; w: number; expr: Expr; docTop: number };
+    let cached: Key[] | null = null;
     const keys = (): Key[] => {
+      if (cached) return cached;
       const vh = window.innerHeight;
       const max = document.documentElement.scrollHeight - vh;
       const sy = window.scrollY;
-      return Array.from(document.querySelectorAll<HTMLElement>("[data-anchor]")).map((a) => {
+      cached = Array.from(document.querySelectorAll<HTMLElement>("[data-anchor]")).map((a) => {
         let r = a.getBoundingClientRect();
         if (r.width === 0 && a.dataset.anchorFallback) {
           const f = document.querySelector(a.dataset.anchorFallback)!.getBoundingClientRect();
@@ -397,10 +513,8 @@ function Companion() {
         }
         const docTop = r.top + sy;
         const s = Math.max(0, Math.min(max, docTop + r.height / 2 - vh * 0.45));
-        return { s, x: r.left, y: docTop - s, w: r.width, pose: a.dataset.pose || "p1", docTop };
+        return { s, x: r.left, y: docTop - s, w: window.innerWidth <= 700 ? Math.min(r.width, 84) : r.width, expr: POSE_EXPR[a.dataset.pose || "p1"] || "normal", docTop };
       }).sort((a, b) => a.s - b.s)
-        // Side-by-side anchors (the three steps) share a scroll position;
-        // stagger them so Nimbus hops card to card instead of teleporting.
         .map((k, i, arr) => {
           if (i > 0 && k.s < arr[i - 1].s + 240) {
             k.s = Math.min(max, arr[i - 1].s + 240);
@@ -408,69 +522,173 @@ function Companion() {
           }
           return k;
         });
+      return cached;
     };
-    const target = (ks: Key[], sy: number) => {
-      if (sy <= ks[0].s) return { ...ks[0], pose: ks[0].pose };
+    const invalidate = () => { cached = null; };
+    const target = (sy: number) => {
+      const ks = keys();
+      if (sy <= ks[0].s) return { x: ks[0].x, y: ks[0].y, w: ks[0].w, expr: ks[0].expr, hop: 0 };
       for (let i = 1; i < ks.length; i++) {
         if (sy <= ks[i].s) {
           const a = ks[i - 1], b = ks[i];
           const t = (sy - a.s) / Math.max(1, b.s - a.s);
-          const e = t * t * (3 - 2 * t); // smoothstep
-          // gentle arc while travelling between docks
-          const arc = Math.sin(Math.PI * t) * -26;
+          const e = t * t * (3 - 2 * t);
+          const dist = Math.hypot(b.x - a.x, b.y - a.y);
           return {
             x: a.x + (b.x - a.x) * e,
-            y: a.y + (b.y - a.y) * e + arc,
+            y: a.y + (b.y - a.y) * e,
             w: a.w + (b.w - a.w) * e,
-            pose: t < 0.5 ? a.pose : b.pose,
+            expr: (t < 0.12 ? a.expr : t > 0.88 ? b.expr : "normal") as Expr,
+            hop: Math.sin(Math.PI * t) * Math.min(64, 18 + dist * 0.16),
           };
         }
       }
-      return { ...ks[ks.length - 1] };
+      const last = ks[ks.length - 1];
+      return { x: last.x, y: last.y, w: last.w, expr: last.expr, hop: 0 };
     };
 
-    let cur: { x: number; y: number; w: number } | null = null;
-    let pose = "";
+    // state
+    let pos: { x: number; y: number; w: number } | null = null;
+    let vel = { x: 0, y: 0, w: 0 };
+    let expr: Expr = "wave";
+    let exprUntil = performance.now() + 2600;
+    let anchorExpr: Expr = "wave";
+    let blinkAt = performance.now() + 1800;
+    let lookAt = performance.now() + 3200;
+    let look = { x: 0, y: 0 };
+    let pointer: { x: number; y: number } | null = null;
     let raf = 0;
-    let running = false;
-    const frame = () => {
-      const t = target(keys(), window.scrollY);
-      if (!cur) cur = { x: t.x, y: t.y, w: t.w };
-      const dx = t.x - cur.x, dy = t.y - cur.y, dw = t.w - cur.w;
-      cur.x += dx * 0.14; cur.y += dy * 0.14; cur.w += dw * 0.14;
-      const tilt = Math.max(-9, Math.min(9, dx * 0.06));
-      el.style.transform = `translate3d(${cur.x}px, ${cur.y}px, 0) rotate(${tilt}deg) scale(${cur.w / 130})`;
-      el.style.opacity = "1";
-      if (t.pose !== pose) {
-        pose = t.pose;
-        img.src = POSES[pose];
-        img.classList.remove("pose-pop");
-        void img.offsetWidth;
-        img.classList.add("pose-pop");
+    let last = performance.now();
+    const setExpr = (e: Expr, ms: number) => { expr = e; exprUntil = performance.now() + ms; };
+    const onCopy = () => setExpr("happy", 2800);
+    const onCurious = () => setExpr("curious", 2400);
+    const onSleepy = () => setExpr("sleepy", 6000);
+    const onWake = () => setExpr("wave", 1800);
+    const onPointer = (ev: PointerEvent) => { pointer = { x: ev.clientX, y: ev.clientY }; };
+    window.addEventListener("nimbus:copy", onCopy);
+    window.addEventListener("nimbus:curious", onCurious);
+    window.addEventListener("nimbus:sleepy", onSleepy);
+    window.addEventListener("nimbus:wake", onWake);
+    window.addEventListener("pointermove", onPointer, { passive: true });
+    window.addEventListener("resize", invalidate);
+    window.addEventListener("click", invalidate, true);
+
+    const frame = (now: number) => {
+      raf = requestAnimationFrame(frame);
+      if (document.hidden) { last = now; return; }
+      const dt = Math.min(0.05, (now - last) / 1000);
+      if (dt < 0.03 && Math.hypot(vel.x, vel.y) < 30 && expr === "normal") return;
+      last = now;
+      const t = target(window.scrollY);
+      if (t.expr !== anchorExpr) {
+        anchorExpr = t.expr;
+        if (now > exprUntil) setExpr(anchorExpr, anchorExpr === "wave" ? 2600 : 1200);
       }
-      if (Math.abs(dx) + Math.abs(dy) + Math.abs(dw) > 0.4) {
-        raf = requestAnimationFrame(frame);
+      if (now > exprUntil && expr !== anchorExpr) expr = anchorExpr;
+      if (!pos) pos = { x: t.x, y: t.y, w: t.w };
+      // spring follow (slightly under-damped for a soft, alive settle)
+      const k = 42, c = 11.5;
+      vel.x += ((t.x - pos.x) * k - vel.x * c) * dt;
+      vel.y += ((t.y - pos.y) * k - vel.y * c) * dt;
+      vel.w += ((t.w - pos.w) * k - vel.w * c) * dt;
+      pos.x += vel.x * dt; pos.y += vel.y * dt; pos.w += vel.w * dt;
+      const speed = Math.hypot(vel.x, vel.y);
+      const travelling = speed > 26;
+      const time = now / 1000;
+
+      // idle life
+      const sleepy = expr === "sleepy";
+      const breath = Math.sin(time * (sleepy ? 1.1 : 1.9)) * (sleepy ? 0.016 : 0.011);
+      const bob = travelling ? 0 : Math.sin(time * 1.9) * 2.2;
+      let hopY = -t.hop;
+      let squashX = 1 + breath, squashY = 1 - breath;
+      if (travelling) {
+        const stretch = Math.min(0.16, speed / 2600);
+        squashY += stretch; squashX -= stretch * 0.6;
+      }
+      if (expr === "happy") {
+        const b = Math.abs(Math.sin(time * 7.5));
+        hopY -= b * 16;
+        squashY += (b - 0.5) * 0.14; squashX -= (b - 0.5) * 0.09;
+      }
+      if (sleepy) { squashY *= 0.95; squashX *= 1.03; }
+      const lean = Math.max(-11, Math.min(11, vel.x * 0.022));
+      const tilt = expr === "curious" ? Math.sin(time * 2.4) * 5 + 4
+        : sleepy ? 3.5 : Math.sin(time * 0.7) * 1.6;
+
+      el.style.transform =
+        `translate3d(${pos.x}px, ${pos.y + bob + hopY}px, 0) rotate(${lean}deg) scale(${pos.w / 130})`;
+      el.style.opacity = "1";
+      all.style.transform = `rotate(${tilt}deg) scale(${squashX}, ${squashY})`;
+      body.style.transform = `scale(${1 + breath * 0.7}, ${1 - breath * 0.7})`;
+      star.style.transform = `rotate(${Math.sin(time * 2.1) * (expr === "happy" ? 14 : 5)}deg)`;
+
+      // blink + expressions
+      let eyeScaleY = 1;
+      if (now > blinkAt) {
+        const p = (now - blinkAt) / 210;
+        if (p >= 1) { blinkAt = now + 2400 + Math.random() * 2600; }
+        else eyeScaleY = Math.max(0.08, Math.abs(p * 2 - 1));
+      }
+      if (sleepy) eyeScaleY = Math.min(eyeScaleY, 0.16 + Math.sin(time * 1.1) * 0.05);
+      const happy = expr === "happy";
+      eyes.style.opacity = happy ? "0" : "1";
+      eyesHappy.style.opacity = happy ? "1" : "0";
+      mouthSmile.style.opacity = happy ? "0" : "1";
+      mouthOpen.style.opacity = happy ? "1" : "0";
+      eyes.style.transform = `scale(${expr === "curious" ? 1.14 : 1}, ${eyeScaleY})`;
+      zzz.style.opacity = sleepy ? String(0.45 + Math.sin(time * 1.6) * 0.4) : "0";
+      zzz.style.transform = `translateY(${Math.sin(time * 1.6) * -3}px)`;
+
+      // gaze: cursor first, else wander; scroll direction while travelling
+      let gx = look.x, gy = look.y;
+      if (pointer && pos) {
+        const cx = pos.x + pos.w / 2, cy = pos.y + pos.w * 0.42;
+        gx = Math.max(-1, Math.min(1, (pointer.x - cx) / 340));
+        gy = Math.max(-1, Math.min(1, (pointer.y - cy) / 300));
+      } else if (now > lookAt) {
+        lookAt = now + 2600 + Math.random() * 3000;
+        look = { x: (Math.random() * 2 - 1) * 0.8, y: (Math.random() * 2 - 1) * 0.5 };
+      }
+      if (travelling) { gx = Math.max(-1, Math.min(1, vel.x / 420)); gy = Math.max(-1, Math.min(1, vel.y / 520)); }
+      pupils.forEach((p) => { p.style.transform = `translate(${gx * 3.4}px, ${gy * 2.6}px)`; });
+      face.style.transform = `translate(${gx * 2.4}px, ${gy * 1.8}px)`;
+
+      // arms + feet
+      const patter = travelling ? Math.sin(time * 17) : 0;
+      footL.style.transform = `translateY(${Math.max(0, patter) * -4}px) rotate(${patter * 9}deg)`;
+      footR.style.transform = `translateY(${Math.max(0, -patter) * -4}px) rotate(${-patter * 9}deg)`;
+      if (expr === "wave" || happy) {
+        armR.style.transform = `rotate(${-128 + Math.sin(time * 9) * 24}deg)`;
+        armL.style.transform = `rotate(${happy ? -30 + Math.sin(time * 7.5) * 16 : Math.sin(time * 1.9) * 5}deg)`;
+      } else if (travelling) {
+        armL.style.transform = `rotate(${patter * 22 - 12}deg)`;
+        armR.style.transform = `rotate(${-patter * 22 + 12}deg)`;
       } else {
-        running = false;
+        armL.style.transform = `rotate(${Math.sin(time * 1.9) * 5}deg)`;
+        armR.style.transform = `rotate(${Math.sin(time * 1.9 + 1) * -5}deg)`;
       }
     };
-    const kick = () => { if (!running) { running = true; raf = requestAnimationFrame(frame); } };
-    kick();
-    window.addEventListener("scroll", kick, { passive: true });
-    window.addEventListener("resize", kick);
+    raf = requestAnimationFrame(frame);
     return () => {
       cancelAnimationFrame(raf);
-      window.removeEventListener("scroll", kick);
-      window.removeEventListener("resize", kick);
+      window.removeEventListener("nimbus:copy", onCopy);
+      window.removeEventListener("nimbus:curious", onCurious);
+      window.removeEventListener("nimbus:sleepy", onSleepy);
+      window.removeEventListener("nimbus:wake", onWake);
+      window.removeEventListener("pointermove", onPointer);
+      window.removeEventListener("resize", invalidate);
+      window.removeEventListener("click", invalidate, true);
       document.body.classList.remove("companion-on");
     };
   }, []);
   return (
     <div className="companion" ref={ref} aria-hidden="true">
-      <img src={hero} alt="" width="130" height="115" />
+      <NimbusSvg />
     </div>
   );
 }
+
 
 export default function App() {
   useEffect(() => {
