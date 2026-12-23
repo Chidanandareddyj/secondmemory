@@ -38,3 +38,9 @@ Notes (sky)
   without sky measured 90 mobile that day (96 when first built), so
   part of the drop is machine variance, part is infinite-animation
   cost in software-rendered headless Chrome.
+- [x] Nimbus scroll companion: one fixed Nimbus travels between the
+  data-anchor spots (hero, Try-it perch, three steps staggered, panel
+  perch, privacy, FAQ perch, footer), pose swaps with a squash pop,
+  idle float, travel tilt + arc. Demo/panel mockups keep their internal
+  poses. Statics hide only via JS class; reduced-motion/no-JS unchanged.
+  Lighthouse: mobile 86, desktop 99 (a11y/best-practices/SEO 100).

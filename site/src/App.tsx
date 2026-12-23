@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import hero from "./assets/nimbus/nimbus-hero-cut.webp";
 import peek from "./assets/nimbus/nimbus-peek.webp";
 import p1 from "./assets/nimbus/nimbus-p1.webp";
@@ -366,6 +366,112 @@ function PanelDemo() {
   );
 }
 
+const POSES: Record<string, string> = { hero, peek, p1, p2, p3, p4, p5, p6 };
+
+/* One Nimbus travels with the scroll and docks into the spot each static
+   Nimbus used to occupy (data-anchor), swapping pose per section. The demo
+   and panel mockups keep their own internal poses; the companion perches
+   beside those sections instead. Enhancement only: without JS, or with
+   reduced motion, the static images stay exactly as they were. */
+function Companion() {
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    const el = ref.current;
+    if (!el) return;
+    const img = el.querySelector("img")!;
+    Object.values(POSES).forEach((src) => { const i = new Image(); i.src = src; });
+    document.body.classList.add("companion-on");
+
+    type Key = { s: number; x: number; y: number; w: number; pose: string; docTop: number };
+    const keys = (): Key[] => {
+      const vh = window.innerHeight;
+      const max = document.documentElement.scrollHeight - vh;
+      const sy = window.scrollY;
+      return Array.from(document.querySelectorAll<HTMLElement>("[data-anchor]")).map((a) => {
+        let r = a.getBoundingClientRect();
+        if (r.width === 0 && a.dataset.anchorFallback) {
+          const f = document.querySelector(a.dataset.anchorFallback)!.getBoundingClientRect();
+          const w = Math.min(84, f.width * 0.22);
+          r = new DOMRect(f.right - w - 14, f.top + 14, w, w * 0.95);
+        }
+        const docTop = r.top + sy;
+        const s = Math.max(0, Math.min(max, docTop + r.height / 2 - vh * 0.45));
+        return { s, x: r.left, y: docTop - s, w: r.width, pose: a.dataset.pose || "p1", docTop };
+      }).sort((a, b) => a.s - b.s)
+        // Side-by-side anchors (the three steps) share a scroll position;
+        // stagger them so Nimbus hops card to card instead of teleporting.
+        .map((k, i, arr) => {
+          if (i > 0 && k.s < arr[i - 1].s + 240) {
+            k.s = Math.min(max, arr[i - 1].s + 240);
+            k.y = k.docTop - k.s;
+          }
+          return k;
+        });
+    };
+    const target = (ks: Key[], sy: number) => {
+      if (sy <= ks[0].s) return { ...ks[0], pose: ks[0].pose };
+      for (let i = 1; i < ks.length; i++) {
+        if (sy <= ks[i].s) {
+          const a = ks[i - 1], b = ks[i];
+          const t = (sy - a.s) / Math.max(1, b.s - a.s);
+          const e = t * t * (3 - 2 * t); // smoothstep
+          // gentle arc while travelling between docks
+          const arc = Math.sin(Math.PI * t) * -26;
+          return {
+            x: a.x + (b.x - a.x) * e,
+            y: a.y + (b.y - a.y) * e + arc,
+            w: a.w + (b.w - a.w) * e,
+            pose: t < 0.5 ? a.pose : b.pose,
+          };
+        }
+      }
+      return { ...ks[ks.length - 1] };
+    };
+
+    let cur: { x: number; y: number; w: number } | null = null;
+    let pose = "";
+    let raf = 0;
+    let running = false;
+    const frame = () => {
+      const t = target(keys(), window.scrollY);
+      if (!cur) cur = { x: t.x, y: t.y, w: t.w };
+      const dx = t.x - cur.x, dy = t.y - cur.y, dw = t.w - cur.w;
+      cur.x += dx * 0.14; cur.y += dy * 0.14; cur.w += dw * 0.14;
+      const tilt = Math.max(-9, Math.min(9, dx * 0.06));
+      el.style.transform = `translate3d(${cur.x}px, ${cur.y}px, 0) rotate(${tilt}deg) scale(${cur.w / 130})`;
+      el.style.opacity = "1";
+      if (t.pose !== pose) {
+        pose = t.pose;
+        img.src = POSES[pose];
+        img.classList.remove("pose-pop");
+        void img.offsetWidth;
+        img.classList.add("pose-pop");
+      }
+      if (Math.abs(dx) + Math.abs(dy) + Math.abs(dw) > 0.4) {
+        raf = requestAnimationFrame(frame);
+      } else {
+        running = false;
+      }
+    };
+    const kick = () => { if (!running) { running = true; raf = requestAnimationFrame(frame); } };
+    kick();
+    window.addEventListener("scroll", kick, { passive: true });
+    window.addEventListener("resize", kick);
+    return () => {
+      cancelAnimationFrame(raf);
+      window.removeEventListener("scroll", kick);
+      window.removeEventListener("resize", kick);
+      document.body.classList.remove("companion-on");
+    };
+  }, []);
+  return (
+    <div className="companion" ref={ref} aria-hidden="true">
+      <img src={hero} alt="" width="130" height="115" />
+    </div>
+  );
+}
+
 export default function App() {
   useEffect(() => {
     if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
@@ -431,12 +537,13 @@ export default function App() {
                 <img className="demo-peek" src={p3} alt="" width="120" height="105" />
               </div>
             </ComposeWindow>
-            <img className="hero-nimbus" fetchPriority="high" src={hero} alt="" width="190" height="168" />
+            <img className="hero-nimbus anchor-static" data-anchor data-pose="hero" fetchPriority="high" src={hero} alt="" width="190" height="168" />
             <Tray />
           </div>
         </section>
 
         <section className="wrap section" id="try-it">
+          <span className="companion-perch perch-try" data-anchor data-pose="p2" aria-hidden="true" />
           <span className="lbl sec-lbl">Try it</span>
           <h2>
             A small note, only when it <em>belongs</em>
@@ -455,7 +562,7 @@ export default function App() {
           </h2>
           <div className="steps">
             <article className="step">
-              <img src={p1} alt="" width="110" height="109" />
+              <img className="anchor-static" data-anchor data-pose="p1" src={p1} alt="" width="110" height="109" />
               <span className="lbl">Step one</span>
               <h3>I pay attention from the tray</h3>
               <p>
@@ -465,7 +572,7 @@ export default function App() {
               <Tray />
             </article>
             <article className="step">
-              <img src={p3} alt="" width="124" height="109" />
+              <img className="anchor-static" data-anchor data-pose="p3" src={p3} alt="" width="124" height="109" />
               <span className="lbl">Step two</span>
               <h3>The note shows up where you're writing</h3>
               <p>
@@ -475,7 +582,7 @@ export default function App() {
               <Ticket small title="Maya" sub="Maya prefers dark chocolate and almond cake for birthdays." />
             </article>
             <article className="step">
-              <img src={p2} alt="" width="110" height="109" />
+              <img className="anchor-static" data-anchor data-pose="p2" src={p2} alt="" width="110" height="109" />
               <span className="lbl">Step three</span>
               <h3>Open the panel for everything behind it</h3>
               <p>
@@ -493,6 +600,7 @@ export default function App() {
         </section>
 
         <section className="wrap section" id="panel">
+          <span className="companion-perch perch-panel" data-anchor data-pose="p1" aria-hidden="true" />
           <span className="lbl sec-lbl">Inside the panel</span>
           <h2>
             Everything I've kept, in <em>one</em> place
@@ -521,11 +629,12 @@ export default function App() {
                 the denylist before viewing sensitive content.
               </p>
             </div>
-            <img className="privacy-nimbus" src={p6} alt="" width="130" height="124" />
+            <img className="privacy-nimbus anchor-static" data-anchor data-pose="p6" data-anchor-fallback=".privacy-card" src={p6} alt="" width="130" height="124" />
           </div>
         </section>
 
         <section className="wrap section" id="faq">
+          <span className="companion-perch perch-faq" data-anchor data-pose="peek" aria-hidden="true" />
           <span className="lbl sec-lbl">FAQ</span>
           <h2>
             A few things you might <em>wonder</em>
@@ -587,8 +696,9 @@ export default function App() {
         </section>
       </main>
 
+      <Companion />
       <footer className="footer">
-        <img src={peek} alt="" width="110" height="94" />
+        <img className="anchor-static" data-anchor data-pose="peek" src={peek} alt="" width="110" height="94" />
         <p className="foot-name">Second Memory</p>
         <p>
           Made by <a href="https://www.chidanandareddy.tech/">Chidananda Reddy Jonnala</a>
