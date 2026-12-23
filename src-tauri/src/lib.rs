@@ -4,6 +4,7 @@ mod corpus;
 mod crypto;
 mod domain;
 mod memory;
+mod memory_graph;
 mod learning;
 mod intelligence;
 mod graph;

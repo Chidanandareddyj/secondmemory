@@ -40,13 +40,13 @@ pub struct Recall {
 
 #[derive(Serialize, Deserialize)]
 pub(crate) struct Evidence {
-    name: String,
-    kind: String,
-    source: Source,
+    pub(crate) name: String,
+    pub(crate) kind: String,
+    pub(crate) source: Source,
     #[serde(default)]
-    insight: Option<String>,
+    pub(crate) insight: Option<String>,
     // Only terms also present on screen. Never present generated claims as observed facts.
-    keywords: Vec<String>,
+    pub(crate) keywords: Vec<String>,
 }
 
 pub(crate) static SECRET: LazyLock<Regex> = LazyLock::new(|| {
@@ -474,10 +474,13 @@ pub(crate) fn topic_id(kind: &str, name: &str) -> String {
 pub(crate) fn record(conn: &Connection, id: &str, entry: Option<&Evidence>) -> Result<()> {
     let topic = entry.map(|e| topic_id(&e.kind, &e.name));
     let payload = entry.map(|e| serde_json::to_string(e).expect("serialize evidence"));
-    conn.execute(
+    let inserted = conn.execute(
         "INSERT OR IGNORE INTO local_evidence(episode_id,topic,payload) VALUES(?1,?2,seal(?3))",
         params![id, topic, payload],
     )?;
+    if inserted > 0 && entry.is_some() {
+        crate::memory_graph::link_episode(conn, id)?;
+    }
     Ok(())
 }
 
@@ -506,11 +509,19 @@ impl Store {
     }
 
     pub fn forget_topic(&self, id: &str) -> Result<()> {
-        self.conn.lock().unwrap().execute(
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        crate::memory_graph::drop_topic(&tx, id)?;
+        tx.execute(
             "UPDATE local_evidence SET topic=NULL,payload=NULL,forgotten=1 WHERE topic=?1",
             [id],
         )?;
-        Ok(())
+        tx.commit()
+    }
+
+    /// Same grouping as `topics`, shared with graph recall.
+    pub(crate) fn topics_for(&self, now: DateTime<Utc>) -> Result<Vec<(Memory, Vec<String>)>> {
+        self.topics(now)
     }
 
     fn topics(&self, now: DateTime<Utc>) -> Result<Vec<(Memory, Vec<String>)>> {
@@ -840,6 +851,7 @@ impl Store {
         )?;
         if saved > 0 {
             tx.execute("INSERT OR IGNORE INTO ai_evidence VALUES(?1)", [&ep.id])?;
+            crate::memory_graph::link_episode(&tx, &ep.id)?;
         }
         tx.commit()?;
         Ok(saved > 0)

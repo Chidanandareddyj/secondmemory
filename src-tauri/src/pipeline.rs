@@ -204,6 +204,9 @@ impl App {
         if due && self.store.index_history(48).is_err() {
             self.report("Could not index local history.");
         }
+        if due && self.store.graph_backfill(48).is_err() {
+            self.report("Could not update the local memory graph.");
+        }
         let denylist = self.store.denylist();
         let frame = self.browser.lock().unwrap().latest.take();
         let Some((app, title, hwnd)) = foreground_window() else {
@@ -311,10 +314,19 @@ impl App {
                 .is_some_and(|last| last.content_hash == ep.content_hash);
             if unchanged { return None; }
             // Look up prior evidence before indexing this screen to prevent self-matches.
-            let recall = self.store.recall(&ep, Utc::now()).unwrap_or_else(|_| {
+            let now = Utc::now();
+            let mut recall = self.store.recall(&ep, now).unwrap_or_else(|_| {
                 self.report("Could not read local memories.");
                 None
             });
+            // Word matching found nothing: follow the local graph from this
+            // app, site, repository and screen terms to linked memories.
+            if recall.is_none() {
+                recall = self.store.graph_recall(&ep, now, None).unwrap_or_else(|_| {
+                    self.report("Could not read the local memory graph.");
+                    None
+                });
+            }
             let mut w = self.widget.lock().unwrap();
             w.suggestion = None;
             w.recall = recall;

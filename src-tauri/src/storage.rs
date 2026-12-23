@@ -111,11 +111,32 @@ impl Store {
             CREATE TABLE IF NOT EXISTS ai_evidence (
                 episode_id TEXT PRIMARY KEY REFERENCES episodes(id) ON DELETE CASCADE
             );
+            CREATE TABLE IF NOT EXISTS memory_nodes (
+                id TEXT PRIMARY KEY,
+                kind TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS memory_edges (
+                src TEXT NOT NULL,
+                dst TEXT NOT NULL,
+                rel TEXT NOT NULL,
+                episode_id TEXT NOT NULL REFERENCES episodes(id) ON DELETE CASCADE,
+                weight REAL NOT NULL,
+                seen_at TEXT NOT NULL,
+                PRIMARY KEY (src, dst, rel, episode_id)
+            );
+            CREATE INDEX IF NOT EXISTS idx_memory_edges_src ON memory_edges(src);
+            CREATE INDEX IF NOT EXISTS idx_memory_edges_dst ON memory_edges(dst);
+            CREATE INDEX IF NOT EXISTS idx_memory_edges_episode ON memory_edges(episode_id);
+            CREATE TABLE IF NOT EXISTS memory_graph_indexed (
+                episode_id TEXT PRIMARY KEY REFERENCES episodes(id) ON DELETE CASCADE
+            );
             DROP TRIGGER IF EXISTS refresh_local_summary;
             CREATE TRIGGER refresh_local_summary AFTER UPDATE OF summary ON episodes
             WHEN NOT EXISTS (SELECT 1 FROM ai_evidence WHERE episode_id=NEW.id)
             BEGIN
                 DELETE FROM local_evidence WHERE episode_id=NEW.id AND forgotten=0;
+                DELETE FROM memory_edges WHERE episode_id=NEW.id;
+                DELETE FROM memory_graph_indexed WHERE episode_id=NEW.id;
             END;
             ",
         )?;
