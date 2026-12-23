@@ -409,4 +409,4 @@ h2 {
 }
 
 .quiet { font-size: 13px; font-weight: 800; color: var(--sub); padding: 6px; }
-.ignore-btn { align-self: center; }
+.ignore-btn { display: block; margin-top: 8px; }

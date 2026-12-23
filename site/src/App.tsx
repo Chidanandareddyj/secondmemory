@@ -67,7 +67,7 @@ function Ticket({ title, sub, copied, onCopy, onClose, small }: TicketProps) {
       </div>
       <div className={`stub${copied ? " done" : ""}`}>
         {onClose && (
-          <button className="px" aria-label="Close suggestion" onClick={onClose}>
+          <button className="px" aria-label="Close" onClick={onClose}>
             <IconX />
           </button>
         )}
@@ -189,11 +189,6 @@ function Demo() {
         <button className="obtn big" onClick={reset}>
           Try again
         </button>
-        {current?.ticket && !ignored && (
-          <button className="quiet ignore-btn" onClick={ignore}>
-            Ignore
-          </button>
-        )}
       </div>
 
       <div className="desktop demo-desktop">
@@ -203,6 +198,9 @@ function Demo() {
               <div className="demo-pop pop-in">
                 <Ticket title={current.ticket.title} sub={current.ticket.sub} copied={copied} onCopy={copy} onClose={ignore} />
                 <img className="demo-peek" src={copied ? p4 : p3} alt="" width="120" height="105" />
+                <button className="quiet ignore-btn" onClick={ignore}>
+                  Ignore
+                </button>
               </div>
             )}
             {!current.ticket && (
