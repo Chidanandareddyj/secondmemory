@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import hero from "./assets/nimbus/nimbus-hero-cut.webp";
 import peek from "./assets/nimbus/nimbus-peek.webp";
 import p1 from "./assets/nimbus/nimbus-p1.webp";
@@ -367,6 +367,18 @@ function PanelDemo() {
 }
 
 export default function App() {
+  useEffect(() => {
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    const els = document.querySelectorAll<HTMLElement>(".section, .footer");
+    const io = new IntersectionObserver(
+      (entries) => entries.forEach((e) => {
+        if (e.isIntersecting) { e.target.classList.add("in"); io.unobserve(e.target); }
+      }),
+      { threshold: 0.08 },
+    );
+    els.forEach((el) => { el.classList.add("reveal"); io.observe(el); });
+    return () => io.disconnect();
+  }, []);
   return (
     <>
       <a className="skip" href="#try-it">

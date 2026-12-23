@@ -18,3 +18,23 @@ Notes
   domain exists. Scrapers need an absolute URL — fix at deploy time.
 - Sitemap lists a placeholder Vercel origin; update it with the real domain.
 - No release or installer exists, so the page links to GitHub only.
+- [x] Nimbus sky background + motion (sky drift, Nimbus float, section reveal)
+
+Notes (sky)
+- Page background is the supplied sky-bg.jpg (2880x1400, in
+  site/src/assets/), painted on a position:fixed body::before layer
+  (z-index:-1) instead of background-attachment:fixed, which iOS Safari
+  handles badly. background-size cover, center top, no-repeat;
+  auto 100% under 700px. Cream grid remains inside the app panel only.
+- CSS references sky-bg.webp, an 8 KB derivative (1920w, q72) of the
+  187 KB JPG, which stays in the repo as source. The JPG alone dropped
+  mobile Lighthouse performance to ~73 in headless testing.
+- Motion: 80s sky drift (transform only), gentle Nimbus float, ticket
+  pop-in (existing), section fade/rise via IntersectionObserver once,
+  button transitions, Copy check pop. All off under
+  prefers-reduced-motion; content visible without JS.
+- Lighthouse after sky+motion: mobile ~80-85, desktop 99-100
+  (performance; a11y/best-practices/SEO 100). Same-machine baseline
+  without sky measured 90 mobile that day (96 when first built), so
+  part of the drop is machine variance, part is infinite-animation
+  cost in software-rendered headless Chrome.

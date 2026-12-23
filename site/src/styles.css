@@ -26,14 +26,28 @@
 * { box-sizing: border-box; margin: 0; padding: 0; }
 html { scroll-behavior: smooth; }
 body {
-  background-color: var(--paper);
-  background-image:
-    linear-gradient(rgba(120, 100, 70, 0.07) 1px, transparent 1px),
-    linear-gradient(90deg, rgba(120, 100, 70, 0.07) 1px, transparent 1px);
-  background-size: 18px 18px;
+  background-color: #faf5ea;
   color: var(--ink);
   -webkit-font-smoothing: antialiased;
   overflow-x: hidden;
+}
+/* Nimbus sky, on a fixed layer instead of background-attachment: fixed,
+   which iOS Safari handles badly. Same look: sky at the top, fading to
+   warm cream. The cream grid stays inside the app panel (.grid-bg). */
+body::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background-color: #faf5ea;
+  background-image: url(./assets/sky-bg.webp);
+  background-size: cover;
+  background-position: center top;
+  background-repeat: no-repeat;
+}
+@media (max-width: 700px) {
+  body::before { background-size: auto 100%; }
 }
 em {
   font-family: "Instrument Serif", "Times New Roman", serif;
@@ -410,3 +424,57 @@ h2 {
 
 .quiet { font-size: 13px; font-weight: 800; color: var(--sub); padding: 6px; }
 .ignore-btn { display: block; margin-top: 8px; }
+
+/* ---------- motion: sky, Nimbus, tickets, sections ---------- */
+/* Slow cloud drift on the fixed sky layer. Transform only; the layer is
+   oversized so the drift never shows an edge. */
+body::before {
+  inset: -3% -4%;
+  animation: sky-drift 80s ease-in-out 2.5s infinite alternate;
+  will-change: transform;
+}
+@keyframes sky-drift {
+  from { transform: translate3d(-0.8%, 0, 0) scale(1.02); }
+  to { transform: translate3d(0.8%, -0.6%, 0) scale(1.05); }
+}
+/* Nimbus floats gently wherever he peeks in. */
+@keyframes floaty {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-7px); }
+}
+.hero-nimbus { animation: floaty 5.5s ease-in-out 2.5s infinite; filter: none; will-change: transform; }
+.demo-peek { filter: none; }
+.section.in .demo-peek { animation: floaty 6.5s ease-in-out infinite; }
+.privacy-nimbus { filter: none; }
+.section.in .privacy-nimbus { animation: floaty 7s ease-in-out infinite; }
+.footer img { filter: none; }
+.footer.in img { animation: floaty 6s ease-in-out infinite; }
+/* Sections rise in once, when scrolled into view (class added by JS;
+   without JS, or with reduced motion, content is simply visible). */
+.reveal { opacity: 0; transform: translateY(18px); }
+.reveal.in {
+  opacity: 1; transform: none;
+  transition: opacity 0.7s ease, transform 0.7s cubic-bezier(0.2, 0.9, 0.3, 1);
+}
+/* Buttons ease between states; the Copy check pops. */
+.bpill, .obtn, .tk .stub .cp, .tabs button, .topbar nav a {
+  transition: background-color 0.18s ease, color 0.18s ease, box-shadow 0.18s ease, transform 0.18s ease;
+}
+.bpill:hover, .obtn:hover { transform: translateY(-1px); }
+.bpill:active, .obtn:active { transform: translateY(0) scale(0.98); }
+@keyframes check-pop {
+  0% { transform: scale(0.4); }
+  60% { transform: scale(1.25); }
+  100% { transform: scale(1); }
+}
+.tk .stub.done .cp svg { animation: check-pop 0.35s cubic-bezier(0.2, 1.4, 0.4, 1) both; }
+.waiting-dot { animation: check-pop 0.35s cubic-bezier(0.2, 1.4, 0.4, 1) both; }
+
+@media (prefers-reduced-motion: reduce) {
+  body::before, .hero-nimbus, .demo-peek, .privacy-nimbus, .footer img,
+  .tk .stub.done .cp svg, .waiting-dot { animation: none; }
+  .reveal { opacity: 1; transform: none; }
+  .reveal.in { transition: none; }
+  .bpill, .obtn, .tk .stub .cp, .tabs button, .topbar nav a { transition: none; }
+  .bpill:hover, .obtn:hover, .bpill:active, .obtn:active { transform: none; }
+}
