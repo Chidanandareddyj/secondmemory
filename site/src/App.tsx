@@ -508,13 +508,12 @@ export default function App() {
           </h2>
           <div className="privacy-card">
             <ul className="facts">
-              <li>Remembering and bringing details back happens on your device, with no API keys.</li>
-              <li>Your memories are stored locally, on your own computer.</li>
+              <li>Remembering happens on your own computer, and your memories stay stored there, with no API keys.</li>
               <li>On Windows, saved keys and captured content are protected with user-scoped DPAPI.</li>
               <li>Cloud summaries, model providers and Supermemory are optional. When you configure them, they send eligible captured text to those services.</li>
-              <li>Pause stops new capture.</li>
-              <li>The denylist skips apps you choose.</li>
-              <li>You can forget a memory, and deleting a graph document asks for confirmation first.</li>
+              <li>Pause stops me from noticing anything new until you resume.</li>
+              <li>Add an app to the denylist and I skip it from then on.</li>
+              <li>You can forget any memory whenever you like, and deleting a graph document asks you to confirm first.</li>
             </ul>
             <div className="warn">
               <p>
@@ -559,15 +558,15 @@ export default function App() {
             <details>
               <summary>What does pausing do?</summary>
               <p>
-                Pause stops new capture, cancels background AI work and suspends uploads until you resume. It cannot retract requests
-                already sent. Scheduled local reminders continue, and your saved memories are still there.
+                Pausing stops me from noticing anything new, cancels background AI work and holds uploads until you resume. It can't
+                pull back requests that were already sent. Your scheduled reminders keep going, and everything I've saved stays where it is.
               </p>
             </details>
             <details>
               <summary>How do I stop it from seeing certain apps?</summary>
               <p>
-                Add them to the denylist in Settings. New denylist entries affect future captures; they do not delete existing
-                records.
+                Add them to the denylist in Settings. From then on I skip those apps, though anything I already saved from them stays
+                until you forget it.
               </p>
             </details>
             <details>
