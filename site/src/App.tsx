@@ -755,7 +755,7 @@ export default function App() {
               <h3>Lighter while it waits</h3>
               <p>
                 My windows are built when you open them and released when you close them (the popup stays ready after its first card), and I check less often when you're away.
-                On a Linux test machine, idle memory fell from about 337 MB to about 47 MB before any window was opened, and settled around 137 MB after a window had been opened and closed.
+                On a Linux test machine, idle memory fell from about 337 MB to about 54 MB before any window was opened, and settled around 161 MB after a window had been opened and closed.
               </p>
             </article>
             <article className="step">
