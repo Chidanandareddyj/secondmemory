@@ -19,7 +19,8 @@ enum TrayKind {
     Paused,
 }
 
-/// Screen a newly built panel should open on ("settings"), read once by `place_panel`.
+/// Screen a newly built panel should open on ("settings"). Cleared by `place_panel`
+/// only once the panel window exists, and read by `on_destroyed` for a deferred reopen.
 static PANEL_OPEN_AS: Mutex<Option<&'static str>> = Mutex::new(None);
 
 pub struct Ui {
@@ -297,9 +298,13 @@ fn place_popup(app: &AppHandle) {
 
 /// Returns true when the panel was just created (its page reads the requested screen itself).
 fn place_panel(app: &AppHandle) -> bool {
-    let Some((win, fresh)) = ensure_window_as(app, "panel", PANEL_OPEN_AS.lock().unwrap().take()) else {
+    // Read the requested screen without clearing it: if the old panel is still
+    // closing, the reopen is deferred and `on_destroyed` must still see the request.
+    let Some((win, fresh)) = ensure_window_as(app, "panel", *PANEL_OPEN_AS.lock().unwrap()) else {
         return false;
     };
+    // The window exists now, so the request has been delivered.
+    *PANEL_OPEN_AS.lock().unwrap() = None;
     let scale = win
         .current_monitor()
         .ok()
