@@ -1,3 +1,4 @@
+#[cfg(windows)]
 use crate::filter::should_skip_uia;
 
 #[cfg(windows)]

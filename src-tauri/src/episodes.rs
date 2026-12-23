@@ -211,8 +211,8 @@ mod tests {
     fn ahash_distance_detects_change() {
         let a = [10u8; 64];
         let mut b = [10u8; 64];
-        for i in 0..20 {
-            b[i] = 200;
+        for v in b.iter_mut().take(20) {
+            *v = 200;
         }
         let ha = ahash_16(&a);
         let hb = ahash_16(&b);

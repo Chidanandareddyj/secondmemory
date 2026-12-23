@@ -19,6 +19,7 @@ const SKIP_ROLES: &[&str] = &[
     "slider",
 ];
 
+#[cfg(any(windows, test))]
 const SKIP_UIA: &[&str] = &[
     "edit",
     "document",
@@ -50,6 +51,7 @@ pub fn should_skip_dom_node(tag: &str, role: Option<&str>, input_type: Option<&s
     false
 }
 
+#[cfg(any(windows, test))]
 pub fn should_skip_uia(control_type: &str, is_password: bool) -> bool {
     if is_password {
         return true;
@@ -57,6 +59,8 @@ pub fn should_skip_uia(control_type: &str, is_password: bool) -> bool {
     SKIP_UIA.contains(&control_type.to_lowercase().as_str())
 }
 
+// Kept for the capture filter; not wired into the pipeline yet.
+#[allow(dead_code)]
 pub fn looks_like_typed_secret(text: &str) -> bool {
     let t = text.trim();
     if t.len() < 4 {

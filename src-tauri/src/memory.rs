@@ -795,6 +795,57 @@ impl Store {
     }
 }
 
+impl Store {
+    /// Keep each AI projection tied to one retained capture. Grouping is derived
+    /// at read time, so dropping or excluding a source removes its contribution.
+    pub(crate) fn consolidate(
+        &self,
+        ep: &Episode,
+        kind: &str,
+        name: &str,
+        quote: &str,
+        insight: &str,
+    ) -> Result<bool> {
+        let item = Evidence {
+            name: name.into(),
+            kind: kind.into(),
+            insight: Some(insight.into()),
+            keywords: terms(insight)
+                .intersection(&terms(&ep.text))
+                .take(16)
+                .cloned()
+                .collect(),
+            source: Source {
+                episode_id: ep.id.clone(),
+                at: ep.started_at.clone(),
+                app: ep.app.clone(),
+                title: compact(&ep.window_title, 140),
+                url: ep.url.clone(),
+                detail: quote.into(),
+                overview: PURPOSE.is_match(quote),
+            },
+        };
+        let mut db = self.conn.lock().unwrap();
+        let tx = db.transaction()?;
+        let saved = tx.execute(
+            "INSERT INTO local_evidence(episode_id,topic,payload)
+          SELECT id,?2,seal(?3) FROM episodes WHERE id=?1
+          ON CONFLICT(episode_id) DO UPDATE SET topic=excluded.topic,payload=excluded.payload
+          WHERE forgotten=0",
+            params![
+                ep.id,
+                topic_id(kind, name),
+                serde_json::to_string(&item).unwrap()
+            ],
+        )?;
+        if saved > 0 {
+            tx.execute("INSERT OR IGNORE INTO ai_evidence VALUES(?1)", [&ep.id])?;
+        }
+        tx.commit()?;
+        Ok(saved > 0)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1203,56 +1254,5 @@ mod tests {
             .recall(&draft(now), now + Duration::hours(25))
             .unwrap()
             .is_some());
-    }
-}
-
-impl Store {
-    /// Keep each AI projection tied to one retained capture. Grouping is derived
-    /// at read time, so dropping or excluding a source removes its contribution.
-    pub(crate) fn consolidate(
-        &self,
-        ep: &Episode,
-        kind: &str,
-        name: &str,
-        quote: &str,
-        insight: &str,
-    ) -> Result<bool> {
-        let item = Evidence {
-            name: name.into(),
-            kind: kind.into(),
-            insight: Some(insight.into()),
-            keywords: terms(insight)
-                .intersection(&terms(&ep.text))
-                .take(16)
-                .cloned()
-                .collect(),
-            source: Source {
-                episode_id: ep.id.clone(),
-                at: ep.started_at.clone(),
-                app: ep.app.clone(),
-                title: compact(&ep.window_title, 140),
-                url: ep.url.clone(),
-                detail: quote.into(),
-                overview: PURPOSE.is_match(quote),
-            },
-        };
-        let mut db = self.conn.lock().unwrap();
-        let tx = db.transaction()?;
-        let saved = tx.execute(
-            "INSERT INTO local_evidence(episode_id,topic,payload)
-          SELECT id,?2,seal(?3) FROM episodes WHERE id=?1
-          ON CONFLICT(episode_id) DO UPDATE SET topic=excluded.topic,payload=excluded.payload
-          WHERE forgotten=0",
-            params![
-                ep.id,
-                topic_id(kind, name),
-                serde_json::to_string(&item).unwrap()
-            ],
-        )?;
-        if saved > 0 {
-            tx.execute("INSERT OR IGNORE INTO ai_evidence VALUES(?1)", [&ep.id])?;
-        }
-        tx.commit()?;
-        Ok(saved > 0)
     }
 }

@@ -42,6 +42,8 @@ pub fn parse_recommendation(raw: &str) -> Result<RecommendationDecision, String>
     serde_json::from_value(v).map_err(|e| e.to_string())
 }
 
+// Kept with the other model-response parsers; no caller yet.
+#[allow(dead_code)]
 pub fn parse_current_context(raw: &str) -> Result<CurrentContext, String> {
     let v = parse_json_object(raw)?;
     serde_json::from_value(v).map_err(|e| e.to_string())

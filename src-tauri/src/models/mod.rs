@@ -3,8 +3,10 @@ pub mod schema;
 
 use crate::domain::{
     CurrentContext, Episode, EpisodeSummary, ModelEntry, OpenRouterModel,
-    RecommendationDecision, RetrievedMemory, THIN_TEXT_CHARS,
+    RecommendationDecision, RetrievedMemory,
 };
+#[cfg(test)]
+use crate::domain::THIN_TEXT_CHARS;
 use crate::models::quota::{is_exhausted_body, parse_retry_after, Quota};
 use crate::models::schema::{
     judge_prompt, parse_episode_summaries, parse_recommendation, repair_prompt, summarizer_prompt,
@@ -18,6 +20,8 @@ pub struct ChatMessage {
 }
 
 #[derive(Debug, Clone)]
+// status/retry_after are carried for quota handling; not read yet.
+#[allow(dead_code)]
 pub struct ModelResponse {
     pub text: String,
     pub status: u16,
@@ -75,6 +79,8 @@ impl OpenAiCompat {
         }
     }
 
+    // Kept for image-attachment routing; no caller yet.
+    #[allow(dead_code)]
     pub fn supports_images(&self) -> bool {
         self.current_model()
             .map(|m| m.supports_images)
@@ -487,6 +493,7 @@ impl ProviderChain {
     }
 }
 
+#[cfg(test)]
 pub fn should_attach_image(text: &str, supports_images: bool) -> bool {
     supports_images && text.chars().count() < THIN_TEXT_CHARS
 }

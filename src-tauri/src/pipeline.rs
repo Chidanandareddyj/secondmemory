@@ -171,7 +171,7 @@ impl App {
     pub fn is_self_window(app: &str, title: &str) -> bool {
         let a = app.to_lowercase();
         let t = title.to_lowercase();
-        a.contains("secondmemory") || t == "second memory"
+        a.contains("secondmemory") || t == "second memory" || t.starts_with("second memory")
     }
 
     pub fn capture_tick(&self) -> Option<Episode> {
@@ -896,7 +896,7 @@ pub async fn background_loop(app: Arc<App>) {
                 _ = changes.changed() => {},
                 _ = async {
                     background.summarize_and_ingest().await;
-                    if rounds % 250 == 0 {background.retention_job().await;}
+                    if rounds.is_multiple_of(250) {background.retention_job().await;}
                 } => {}
             }
         }
@@ -910,7 +910,7 @@ pub async fn background_loop(app: Arc<App>) {
                 app.report("Window capture failed.");
             }
         }
-        if ticks % 20 == 0 { app.fire_due_reminders(); }
+        if ticks.is_multiple_of(20) { app.fire_due_reminders(); }
         tokio::time::sleep(Duration::from_millis(1200)).await;
     }
 }
@@ -1078,8 +1078,10 @@ mod tests {
             }
         });
 
-        let mut cfg = crate::domain::AppConfig::default();
-        cfg.openrouter_base_url = format!("http://127.0.0.1:{port}/api/v1");
+        let cfg = crate::domain::AppConfig {
+            openrouter_base_url: format!("http://127.0.0.1:{port}/api/v1"),
+            ..Default::default()
+        };
         app.store.save_config(&cfg).unwrap();
         app.save_key("openrouter", "sk-or-test").unwrap();
 

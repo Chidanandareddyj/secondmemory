@@ -102,7 +102,7 @@ pub fn observation_from_native(
     if text.chars().count() < crate::domain::THIN_TEXT_CHARS {
         if let Some(o) = &ocr {
             if !o.is_empty() {
-                text.push_str("\n");
+                text.push('\n');
                 text.push_str(o);
             }
         }

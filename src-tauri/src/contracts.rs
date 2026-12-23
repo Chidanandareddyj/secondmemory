@@ -24,6 +24,7 @@ pub fn contract_from_candidate(
     }
 }
 
+#[cfg(test)]
 pub fn bump_version(mut c: MemoryContract, content: String) -> MemoryContract {
     c.version += 1;
     c.content = content;
