@@ -80,8 +80,53 @@ fn release(app: &AppHandle, label: &str) {
     }
     if let Some(w) = app.get_webview_window(label) {
         let _ = w.hide();
-        let _ = w.destroy();
+        // destroy() is queued. Remember the label until the Destroyed event, so a
+        // reopen in between does not reuse the dying window.
+        CLOSING.lock().unwrap().insert(label.to_owned());
+        PENDING.lock().unwrap().remove(label);
+        if w.destroy().is_err() {
+            CLOSING.lock().unwrap().remove(label);
+        }
     }
+}
+
+/// Labels whose destroy() was requested but whose Destroyed event has not arrived.
+static CLOSING: std::sync::LazyLock<Mutex<std::collections::HashSet<String>>> =
+    std::sync::LazyLock::new(|| Mutex::new(Default::default()));
+/// Reopen requests that arrived while the old window was still closing.
+static PENDING: std::sync::LazyLock<Mutex<std::collections::HashMap<String, Option<PhysicalPosition<f64>>>>> =
+    std::sync::LazyLock::new(|| Mutex::new(Default::default()));
+
+/// Release by label, for window events in lib.rs.
+pub fn release_label(app: &AppHandle, label: &str) {
+    release(app, label);
+}
+
+/// The old window is gone. If it was asked to reopen meanwhile, open it now.
+pub fn on_destroyed(app: &AppHandle, label: &str) {
+    CLOSING.lock().unwrap().remove(label);
+    let pending = PENDING.lock().unwrap().remove(label);
+    let Some(cursor) = pending else { return };
+    match label {
+        "menu" => place_menu(app, cursor.unwrap_or(PhysicalPosition::new(80.0, 80.0))),
+        "welcome" => show_welcome(app),
+        "panel" => {
+            let ui = app.state::<Ui>();
+            let state = app.state::<AppState>();
+            let settings = PANEL_OPEN_AS.lock().unwrap().is_some();
+            open_panel_inner(app, &ui, &state, settings);
+        }
+        _ => {}
+    }
+}
+
+/// True when the label is closing; records the reopen so it happens after Destroyed.
+fn defer_if_closing(label: &str, cursor: Option<PhysicalPosition<f64>>) -> bool {
+    if CLOSING.lock().unwrap().contains(label) {
+        PENDING.lock().unwrap().insert(label.to_owned(), cursor);
+        return true;
+    }
+    false
 }
 
 struct WindowSpec {
@@ -110,6 +155,9 @@ fn ensure_window_as(
     label: &str,
     open_as: Option<&str>,
 ) -> Option<(WebviewWindow, bool)> {
+    if defer_if_closing(label, None) {
+        return None;
+    }
     if let Some(w) = app.get_webview_window(label) {
         return Some((w, false));
     }
@@ -244,6 +292,7 @@ fn place_popup(app: &AppHandle) {
     let pos = clamp_to_monitor(app, &win, x, y);
     let _ = win.set_position(pos);
     show_no_activate(&win);
+    let _ = win.emit("shown", ());
 }
 
 /// Returns true when the panel was just created (its page reads the requested screen itself).
@@ -271,10 +320,14 @@ fn place_panel(app: &AppHandle) -> bool {
     }
     let _ = win.show();
     let _ = win.set_focus();
+    let _ = win.emit("shown", ());
     fresh
 }
 
 fn place_menu(app: &AppHandle, cursor: PhysicalPosition<f64>) {
+    if defer_if_closing("menu", Some(cursor)) {
+        return;
+    }
     let Some((win, _)) = ensure_window(app, "menu") else {
         return;
     };
@@ -285,6 +338,7 @@ fn place_menu(app: &AppHandle, cursor: PhysicalPosition<f64>) {
     let _ = win.set_position(pos);
     let _ = win.show();
     let _ = win.set_focus();
+    let _ = win.emit("shown", ());
 }
 
 fn show_welcome(app: &AppHandle) {
@@ -296,6 +350,7 @@ fn show_welcome(app: &AppHandle) {
         let _ = win.center();
         let _ = win.show();
         let _ = win.set_focus();
+        let _ = win.emit("shown", ());
     }
 }
 
@@ -313,7 +368,7 @@ fn open_panel_inner(app: &AppHandle, ui: &Ui, state: &AppState, settings: bool) 
     if let Some(win) = app.get_webview_window("panel") {
         let msg = if settings { "settings" } else { "panel" };
         // A freshly built panel loads the page after this call returns, so an event
-        // sent now would be lost. It reads the request from the URL instead.
+        // sent now would be lost. It reads the request from __NIMBUS_OPEN instead.
         if !fresh {
             let _ = win.emit("nimbus-open", msg);
         }
@@ -435,6 +490,7 @@ fn build_window(
         })
         .build()
 }
+
 
 pub fn setup(app: &mut tauri::App) -> tauri::Result<()> {
     // Windows are built on first use and released when hidden (see `release`).

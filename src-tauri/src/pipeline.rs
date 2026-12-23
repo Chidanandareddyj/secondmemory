@@ -206,10 +206,10 @@ impl App {
             }
             due
         };
-        if due && self.store.index_history(48).is_err() {
+        if due && self.store.index_history(300).is_err() {
             self.report("Could not index local history.");
         }
-        if due && self.store.graph_backfill(48).is_err() {
+        if due && self.store.graph_backfill(300).is_err() {
             self.report("Could not update the local memory graph.");
         }
         let denylist = self.store.denylist();
@@ -988,6 +988,7 @@ pub async fn background_loop(app: Arc<App>) {
     // Reminders are checked about every 24 s regardless.
     const TICK: Duration = Duration::from_millis(1200);
     let mut last_hwnd: Option<isize> = None;
+    let mut last_seq = app.browser.lock().unwrap().seq;
     let mut since_capture = Duration::ZERO;
     let mut since_reminder = Duration::ZERO;
     loop {
@@ -997,7 +998,9 @@ pub async fn background_loop(app: Arc<App>) {
         if app.store.capturing() {
             let probe = crate::sources::foreground_probe();
             let hwnd = probe.map(|p| p.0);
-            let idle_ms = probe.map(|p| p.1).unwrap_or(0);
+            // No probe result means no interactive desktop (locked screen, UAC
+            // prompt) or a platform without one. Treat that as away, not active.
+            let idle_ms = probe.map(|p| p.1).unwrap_or(u64::MAX);
             let switched = hwnd != last_hwnd;
             let refresh_every = if idle_ms >= 5 * 60 * 1000 {
                 Duration::from_millis(14_400)
@@ -1006,7 +1009,11 @@ pub async fn background_loop(app: Arc<App>) {
             } else {
                 TICK
             };
-            let browser_frame = app.browser.lock().unwrap().latest.is_some();
+            // Only a newly arrived frame forces a capture. A frame left behind by a
+            // capture that returned early must not keep capture running every tick.
+            let seq = app.browser.lock().unwrap().seq;
+            let browser_frame = seq != last_seq;
+            last_seq = seq;
             if switched || browser_frame || since_capture >= refresh_every {
                 last_hwnd = hwnd;
                 since_capture = Duration::ZERO;

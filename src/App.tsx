@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { viewFromLocation } from "./nimbus";
 import type { Intelligence, Widget } from "./types";
 import { Panel } from "./views/Panel";
@@ -36,9 +37,15 @@ export default function App() {
       if (!document.hidden) void refresh();
     };
     document.addEventListener("visibilitychange", onVisible);
+    // Rust also emits "shown" after every show(), so a warm window refreshes even
+    // if the webview does not fire visibilitychange when it is shown again.
+    let unlisten: Promise<(() => void) | undefined> = listen("shown", () => {
+      void refresh();
+    }).catch(() => undefined);
     return () => {
       clearInterval(t);
       document.removeEventListener("visibilitychange", onVisible);
+      void unlisten.then((f) => f?.());
       window.removeEventListener("unhandledrejection", report);
     };
   }, [refresh]);

@@ -780,7 +780,23 @@ export function Panel({
   const [screen, setScreen] = useState<Screen>(() =>
     (window as Window & { __NIMBUS_OPEN?: string }).__NIMBUS_OPEN === "settings" ? "settings" : "panel",
   );
-  const [tab, setTab] = useState<Tab>("home");
+  // The panel window is destroyed when closed, so remember the tab across opens.
+  const [tab, setTabState] = useState<Tab>(() => {
+    try {
+      const saved = localStorage.getItem("nimbus.panel.tab");
+      return saved === "local" || saved === "snapshots" || saved === "reminders" || saved === "cloud" ? saved : "home";
+    } catch {
+      return "home";
+    }
+  });
+  const setTab = (next: Tab) => {
+    try {
+      localStorage.setItem("nimbus.panel.tab", next);
+    } catch {
+      /* storage unavailable */
+    }
+    setTabState(next);
+  };
   const [headerMenu, setHeaderMenu] = useState(false);
   const [memories, setMemories] = useState<LocalMemory[]>([]);
   const [snapshots, setSnapshots] = useState<StoredSnapshot[]>([]);

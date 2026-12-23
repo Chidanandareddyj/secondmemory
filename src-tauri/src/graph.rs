@@ -334,6 +334,7 @@ pub fn spawn_workers(app: Arc<App>) {
             }
             wait = 8;
             if !backfill.store.capturing() {
+                wait = 60;
                 continue;
             }
             let task = backfill.clone();
@@ -358,6 +359,7 @@ pub fn spawn_workers(app: Arc<App>) {
                 }
                 delay = 5;
                 if !app.store.capturing() || !app.graph_enabled() {
+                    delay = 60;
                     continue;
                 }
                 // Both cloud workers need a Supermemory key. Without one they only woke

@@ -5,6 +5,9 @@ use std::sync::{Arc, Mutex};
 pub struct Inbox {
     session: Option<String>,
     pub latest: Option<BrowserFrameIn>,
+    /// Counts accepted frames, so the capture loop can tell a new page from a
+    /// frame that an earlier capture left unconsumed.
+    pub seq: u64,
 }
 
 impl Inbox {
@@ -19,6 +22,7 @@ impl Inbox {
         if frame.session.is_some() || frame.url.is_some() {
             if frame.session.as_ref() != Some(session) || frame.url.is_none() { return None; }
             self.latest = Some(frame);
+            self.seq += 1;
         }
         Some(session.clone())
     }
@@ -59,5 +63,25 @@ mod tests {
         assert!(inbox.accept(&request).is_none());
         inbox.reset(true);
         assert!(inbox.accept(&request).is_none());
+    }
+
+    #[test]
+    fn sequence_changes_only_when_a_new_frame_is_accepted() {
+        let mut inbox = Inbox::default();
+        inbox.reset(true);
+        let session = inbox.session.clone().unwrap();
+        assert_eq!(inbox.seq, 0);
+        let request = serde_json::json!({"session": session, "url": "https://example.org"}).to_string();
+        inbox.accept(&request);
+        assert_eq!(inbox.seq, 1);
+        // A status ping is not a frame.
+        inbox.accept("{}");
+        assert_eq!(inbox.seq, 1);
+        // The frame is still unconsumed, but the sequence does not change again,
+        // so the capture loop does not treat it as new.
+        assert!(inbox.latest.is_some());
+        assert_eq!(inbox.seq, 1);
+        inbox.accept(&request);
+        assert_eq!(inbox.seq, 2);
     }
 }

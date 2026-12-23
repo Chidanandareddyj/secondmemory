@@ -68,3 +68,8 @@ tempfile = "3"
 panic = "abort"
 lto = true
 codegen-units = 1
+
+[patch.crates-io]
+# Local copy of wry 0.55.1 with one change: the WebKitGTK IPC handler holds its
+# WebView weakly, so a destroyed window releases its WebKitWebProcess.
+wry = { path = "vendor/wry" }

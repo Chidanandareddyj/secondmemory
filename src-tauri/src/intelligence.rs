@@ -337,7 +337,8 @@ pub async fn run(app: Arc<App>) {
     loop {
         // Optional AI memory is off by default. While it is off, wake every 15 s
         // instead of every 3 s; enabling it takes effect within that window.
-        let wait = if enabled(&app) { 3 } else { 15 };
+        // Paused or switched off, it only checks once a minute.
+        let wait = if enabled(&app) && app.store.capturing() { 3 } else { 60 };
         tokio::time::sleep(std::time::Duration::from_secs(wait)).await;
         let mut changes = app.changes.subscribe();
         if !app.store.capturing() || !enabled(&app) || Utc::now() < next {
