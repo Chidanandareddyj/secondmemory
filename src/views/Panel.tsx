@@ -2,6 +2,7 @@ import { FormEvent, useCallback, useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { nimbus } from "../nimbus";
+import { NimbusLive } from "./NimbusLive";
 import {
   IconBack,
   IconBell,
@@ -839,7 +840,6 @@ export function Panel({
   const paused = !w.capturing;
   const settings = screen === "settings";
 
-  const pose = settings ? nimbus.p6 : paused ? nimbus.p5 : nimbus.p1;
   const title = settings ? (
     <>Your <em>settings</em></>
   ) : paused ? (
@@ -879,7 +879,11 @@ export function Panel({
     <div className="panel-root">
       <div className={`panel ui grid-bg${settings ? " set" : ""}${paused && !settings ? " sleep" : ""}`}>
         <div className="phd">
-          <img className="ch" src={pose} alt="" />
+          <NimbusLive
+            className="ch"
+            pose={settings ? "p6" : paused ? "p5" : "p1"}
+            mood={settings ? "normal" : paused ? "sleepy" : "greet"}
+          />
           {paused && !settings && (
             <>
               <span className="zzz" style={{ left: 150, top: 30, fontSize: 26 }}>z</span>

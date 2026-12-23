@@ -897,3 +897,27 @@ button:disabled { opacity: 0.55; cursor: default; }
   color: var(--sub);
   padding: 24px;
 }
+
+/* ---------- painted Nimbus, alive (same art and body physics as the website companion) ---------- */
+.nl { position: relative; display: inline-block; transform-origin: 50% 100%; pointer-events: none; }
+.nl-body { position: relative; display: block; height: 100%; transform-origin: 50% 92%; will-change: transform; }
+.nl-img { display: block; height: 100%; width: auto; transition: opacity .38s ease; -webkit-user-drag: none; user-select: none; }
+.nl-b { position: absolute; left: 0; top: 0; }
+.nl-shadow {
+  position: absolute; left: 50%; bottom: -3%; width: 64%; height: 10px; border-radius: 50%;
+  background: radial-gradient(ellipse, rgba(40,55,90,.45), rgba(40,55,90,0) 70%);
+  transform: translate(-50%, 0);
+}
+.nl-zzz {
+  position: absolute; right: -10px; top: -6px; opacity: 0; white-space: nowrap;
+  font-family: "Nunito", "Nunito Sans", sans-serif; font-weight: 800; font-size: 15px;
+  color: var(--hero); letter-spacing: 2px; transition: opacity .5s ease;
+}
+.nl.peek-live { position: absolute; right: 6px; bottom: 4px; height: 132px; filter: drop-shadow(0 3px 3px rgba(40, 30, 15, 0.16)); }
+.nl.menu-live { width: 28px; height: 28px; flex: none; }
+.nl.menu-live .nl-img { width: 28px; height: 28px; object-fit: contain; }
+.nl.menu-live .nl-zzz { font-size: 9px; right: -3px; top: -9px; letter-spacing: 1px; }
+.phd .nl.ch { position: absolute; left: 26px; bottom: -2px; height: 150px; filter: drop-shadow(0 4px 4px rgba(40, 30, 15, 0.14)); }
+.panel.sleep .phd .nl.ch { left: 22px; height: 132px; bottom: 8px; }
+@media (prefers-reduced-motion: reduce) { .nl-img { transition: none; } }
+.phd .nl.ch .nl-zzz { display: none; }
