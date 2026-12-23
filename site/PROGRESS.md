@@ -54,3 +54,12 @@ Notes (sky)
   sections keep the painted PNGs. Reduced-motion/no-JS unchanged.
   Lighthouse: mobile 99, desktop 100 (a11y/best-practices/SEO 100);
   JS 79 KB gzipped. Scroll video recorded for review.
+
+- Painted companion v3: vector recreation removed per user feedback ("not
+  closer to the character"). Travelling companion is now the original
+  painted Nimbus art with body-physics animation: spring travel, hop arcs,
+  squash-and-stretch, landing bounce, breathing, shuffle hops, cursor
+  lean/excitement, shadow ellipse, sleepy Zzz; pose changes crossfade
+  mid-hop. Build ok, JS ~78 KB gz, QA 24/24. Lighthouse desktop 99-100,
+  mobile 75-82 across runs on this machine (LCP-bound, high variance;
+  a11y/best-practices/SEO 100).

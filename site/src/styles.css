@@ -502,13 +502,22 @@ body.companion-on .anchor-static { visibility: hidden; }
   .companion { display: none; }
 }
 
-/* Animated vector Nimbus pieces */
-.companion .nc { display: block; overflow: visible; }
-.companion .nc g { transform-box: fill-box; }
-.nc-all { transform-origin: 50% 92%; }
-.nc-body { transform-origin: 50% 88%; }
-.nc-face, .nc-eyes, .nc-pupil, .nc-zzz { transform-origin: 50% 50%; }
-.nc-star { transform-origin: 50% 85%; }
-.nc-arm-l { transform-origin: 82% 22%; }
-.nc-arm-r { transform-origin: 18% 22%; }
-.nc-foot { transform-origin: 50% 18%; }
+/* Painted Nimbus companion: original art, body-physics motion */
+.companion .cmp-body { position: relative; transform-origin: 50% 92%; will-change: transform; }
+.companion .cmp-img {
+  display: block; width: 100%; height: auto;
+  transition: opacity .38s ease;
+  -webkit-user-drag: none; user-select: none;
+}
+.companion .cmp-b { position: absolute; inset: 0; }
+.companion .cmp-shadow {
+  position: absolute; left: 50%; bottom: -4%; width: 68%; height: 12px;
+  border-radius: 50%; background: radial-gradient(ellipse, rgba(40,55,90,.5), rgba(40,55,90,0) 70%);
+  transform: translate(-50%, 0); pointer-events: none;
+}
+.companion .cmp-zzz {
+  position: absolute; right: -6px; top: -8px; opacity: 0;
+  font-family: Nunito, sans-serif; font-weight: 800; font-size: 17px;
+  color: var(--hero); letter-spacing: 2px; pointer-events: none;
+  transition: opacity .5s ease;
+}
