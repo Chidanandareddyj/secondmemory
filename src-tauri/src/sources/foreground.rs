@@ -45,3 +45,33 @@ fn process_name(pid: u32) -> Option<String> {
 pub fn foreground_window() -> Option<(String, String, isize)> {
     None
 }
+
+/// Cheap check used between full captures: which window is in front, and has the
+/// user touched the keyboard or mouse recently? Two Win32 calls, no COM, no pixels.
+#[cfg(windows)]
+pub fn foreground_probe() -> Option<(isize, u64)> {
+    use windows::Win32::System::SystemInformation::GetTickCount;
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
+    use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+    unsafe {
+        let hwnd = GetForegroundWindow();
+        if hwnd.0.is_null() {
+            return None;
+        }
+        let mut info = LASTINPUTINFO {
+            cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32,
+            dwTime: 0,
+        };
+        let idle_ms = if GetLastInputInfo(&mut info).as_bool() {
+            GetTickCount().wrapping_sub(info.dwTime) as u64
+        } else {
+            0
+        };
+        Some((hwnd.0 as isize, idle_ms))
+    }
+}
+
+#[cfg(not(windows))]
+pub fn foreground_probe() -> Option<(isize, u64)> {
+    None
+}

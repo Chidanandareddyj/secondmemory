@@ -43,6 +43,10 @@ pub struct App {
     pub now_title: Mutex<String>,
     pub last_capture_at: Mutex<String>,
     pub capture_note: Mutex<String>,
+    /// Last time retained history was scanned for local memories.
+    last_index_at: Mutex<Option<std::time::Instant>>,
+    /// Wakes the window manager when a card appears or disappears.
+    pub ui_wake: tokio::sync::Notify,
 }
 
 fn browser_process(app: &str) -> bool {
@@ -95,6 +99,8 @@ impl App {
             now_app: Mutex::new(String::new()),
             now_title: Mutex::new(String::new()),
             last_capture_at: Mutex::new(String::new()),
+            last_index_at: Mutex::new(None),
+            ui_wake: tokio::sync::Notify::new(),
             capture_note: Mutex::new("waiting for first window".into()),
         }
     }
@@ -110,6 +116,7 @@ impl App {
         *self.profile_at.lock().unwrap()=None;
         self.last_retrieved.lock().unwrap().clear();
         self.widget.lock().unwrap().suggestion = None;
+        self.ui_wake.notify_one();
         self.widget.lock().unwrap().retrieved_count = 0;
         self.note("", "", if self.store.capturing() {"Waiting for activity"} else {"Paused"});
         self.refresh_widget();
@@ -126,6 +133,8 @@ impl App {
         let mut w = self.widget.lock().unwrap();
         w.recall = None;
         w.suggestion = None;
+        drop(w);
+        self.ui_wake.notify_one();
     }
 
     pub fn handle_recall(&self, id: &str, forget: bool) -> Result<(), String> {
@@ -139,6 +148,8 @@ impl App {
         if w.recall.as_ref().is_some_and(|r| r.memory.id == id) {
             w.recall = None;
         }
+        drop(w);
+        self.ui_wake.notify_one();
         Ok(())
     }
 
@@ -180,7 +191,17 @@ impl App {
             return None;
         }
         let generation = self.changes.subscribe();
-        if self.store.index_history(12).is_err() {
+        // Indexing retained history is housekeeping, not something every capture needs.
+        // New captures index themselves when saved; this only catches older rows.
+        let due = {
+            let mut last = self.last_index_at.lock().unwrap();
+            let due = last.is_none_or(|t| t.elapsed() >= Duration::from_secs(30));
+            if due {
+                *last = Some(std::time::Instant::now());
+            }
+            due
+        };
+        if due && self.store.index_history(48).is_err() {
             self.report("Could not index local history.");
         }
         let denylist = self.store.denylist();
@@ -297,6 +318,8 @@ impl App {
             let mut w = self.widget.lock().unwrap();
             w.suggestion = None;
             w.recall = recall;
+            drop(w);
+            self.ui_wake.notify_one();
         }
         if !duplicate && self.store.insert_episode(&ep).is_err() {
             self.report("Could not encrypt or save captured activity.");
@@ -757,6 +780,7 @@ impl App {
             .store
             .snooze_topic("all", now, chrono::Duration::minutes(5));
         self.widget.lock().unwrap().suggestion = Some(vis);
+        self.ui_wake.notify_one();
     }
 
     fn show_retrieved(&self, id: &str, memory: &crate::domain::RetrievedMemory, recent: &[String]) {
@@ -816,6 +840,7 @@ impl App {
         // A hybrid search result can be a chunk or fact. Hiding a result never
         // authorizes removal of its entire parent document or related facts.
         self.widget.lock().unwrap().suggestion = None;
+        self.ui_wake.notify_one();
         self.refresh_widget();
     }
 
@@ -901,17 +926,54 @@ pub async fn background_loop(app: Arc<App>) {
             }
         }
     });
-    let mut ticks=0u64;
+    // Adaptive capture. Every 1.2 s the loop asks two cheap questions: which window
+    // is in front, and how long since the last keyboard or mouse input. A full
+    // capture (UI Automation walk, sometimes a screenshot and OCR) only runs when
+    // the foreground window changed, the browser companion delivered a new page,
+    // or the refresh interval for the current activity level has passed:
+    //   active (input in the last 30 s)      every 1.2 s, as before
+    //   quiet  (no input for 30 s to 5 min)  every 4.8 s
+    //   away   (no input for over 5 min)     every 14.4 s
+    // Reminders are checked about every 24 s regardless.
+    const TICK: Duration = Duration::from_millis(1200);
+    let mut last_hwnd: Option<isize> = None;
+    let mut since_capture = Duration::ZERO;
+    let mut since_reminder = Duration::ZERO;
     loop {
-        ticks+=1;
+        tokio::time::sleep(TICK).await;
+        since_capture += TICK;
+        since_reminder += TICK;
         if app.store.capturing() {
-            let capture=app.clone();
-            if tokio::task::spawn_blocking(move || capture.capture_tick()).await.is_err() {
-                app.report("Window capture failed.");
+            let probe = crate::sources::foreground_probe();
+            let hwnd = probe.map(|p| p.0);
+            let idle_ms = probe.map(|p| p.1).unwrap_or(0);
+            let switched = hwnd != last_hwnd;
+            let refresh_every = if idle_ms >= 5 * 60 * 1000 {
+                Duration::from_millis(14_400)
+            } else if idle_ms >= 30 * 1000 {
+                Duration::from_millis(4800)
+            } else {
+                TICK
+            };
+            let browser_frame = app.browser.lock().unwrap().latest.is_some();
+            if switched || browser_frame || since_capture >= refresh_every {
+                last_hwnd = hwnd;
+                since_capture = Duration::ZERO;
+                let capture = app.clone();
+                if tokio::task::spawn_blocking(move || capture.capture_tick())
+                    .await
+                    .is_err()
+                {
+                    app.report("Window capture failed.");
+                }
             }
+        } else {
+            last_hwnd = None;
         }
-        if ticks.is_multiple_of(20) { app.fire_due_reminders(); }
-        tokio::time::sleep(Duration::from_millis(1200)).await;
+        if since_reminder >= Duration::from_secs(24) {
+            since_reminder = Duration::ZERO;
+            app.fire_due_reminders();
+        }
     }
 }
 

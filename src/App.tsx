@@ -27,9 +27,18 @@ export default function App() {
     };
     window.addEventListener("unhandledrejection", report);
     refresh();
-    const t = setInterval(refresh, 2500);
+    // Hidden windows (a warm popup with no card, a closed panel) do not poll.
+    // Showing a window fires visibilitychange, which refreshes it straight away.
+    const t = setInterval(() => {
+      if (!document.hidden) void refresh();
+    }, 2500);
+    const onVisible = () => {
+      if (!document.hidden) void refresh();
+    };
+    document.addEventListener("visibilitychange", onVisible);
     return () => {
       clearInterval(t);
+      document.removeEventListener("visibilitychange", onVisible);
       window.removeEventListener("unhandledrejection", report);
     };
   }, [refresh]);

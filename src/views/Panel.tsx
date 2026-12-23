@@ -776,7 +776,9 @@ export function Panel({
   onDismissError: () => void;
   setError: (e: string) => void;
 }) {
-  const [screen, setScreen] = useState<Screen>("panel");
+  const [screen, setScreen] = useState<Screen>(() =>
+    (window as Window & { __NIMBUS_OPEN?: string }).__NIMBUS_OPEN === "settings" ? "settings" : "panel",
+  );
   const [tab, setTab] = useState<Tab>("home");
   const [headerMenu, setHeaderMenu] = useState(false);
   const [memories, setMemories] = useState<LocalMemory[]>([]);
@@ -808,7 +810,9 @@ export function Panel({
   useEffect(() => {
     if (screen !== "panel") return;
     loadLibrary();
-    const timer = setInterval(loadLibrary, 15000);
+    const timer = setInterval(() => {
+      if (!document.hidden) void loadLibrary();
+    }, 15000);
     return () => clearInterval(timer);
   }, [screen, loadLibrary]);
 
@@ -822,7 +826,9 @@ export function Panel({
       setSnapshots(list || []);
     };
     load();
-    const timer = setInterval(load, 10000);
+    const timer = setInterval(() => {
+      if (!document.hidden) void load();
+    }, 10000);
     return () => {
       live = false;
       clearInterval(timer);

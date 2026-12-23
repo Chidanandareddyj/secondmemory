@@ -193,7 +193,8 @@ pub fn run() {
             }
             if let tauri::WindowEvent::Focused(false) = event {
                 if window.label() == "menu" {
-                    let _ = window.hide();
+                    // The tray menu is only useful while focused; release its webview.
+                    let _ = window.destroy();
                 }
             }
         })
