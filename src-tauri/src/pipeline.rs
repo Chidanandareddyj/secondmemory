@@ -47,6 +47,9 @@ pub struct App {
     last_index_at: Mutex<Option<std::time::Instant>>,
     /// Wakes the window manager when a card appears or disappears.
     pub ui_wake: tokio::sync::Notify,
+    /// Context (app, title, URL) that already got a proactive heads-up from its
+    /// first observation, so the stable-screen pass does not repeat the lookup.
+    heads_up: Mutex<Option<String>>,
 }
 
 fn browser_process(app: &str) -> bool {
@@ -102,6 +105,7 @@ impl App {
             last_index_at: Mutex::new(None),
             ui_wake: tokio::sync::Notify::new(),
             capture_note: Mutex::new("waiting for first window".into()),
+            heads_up: Mutex::new(None),
         }
     }
 
@@ -296,7 +300,11 @@ impl App {
         let scope = crate::episodes::hash_text(&format!("{}|{}|{:?}", obs.app, obs.window_title, obs.url));
         if *self.focus.lock().unwrap() != scope {
             self.leave_context();
-            *self.focus.lock().unwrap() = scope;
+            *self.focus.lock().unwrap() = scope.clone();
+            // Proactive heads-up: a newly opened app, window or page is checked
+            // against memory straight away, from its first observation. It does
+            // not wait for typing, and not for the 1.5 s stability window.
+            self.heads_up_for(&obs, &scope, now);
         }
         if let Some(ep) = b.ingest(obs, now) {
             // The old screen is evidence, not the user's current task.
@@ -305,28 +313,65 @@ impl App {
         b.flush_if_stable(now).and_then(|ep| self.persist(ep, true))
     }
 
+    /// Look up memory for a context the user just opened.
+    fn heads_up_for(&self, obs: &crate::domain::Observation, scope: &str, now: chrono::DateTime<Utc>) {
+        *self.heads_up.lock().unwrap() = None;
+        if obs.window_title.trim().is_empty() && obs.url.is_none() {
+            return;
+        }
+        let ep = Episode {
+            id: format!("context:{}", obs.id),
+            started_at: now.to_rfc3339(),
+            ended_at: now.to_rfc3339(),
+            app: obs.app.clone(),
+            window_title: obs.window_title.clone(),
+            url: obs.url.clone(),
+            domain: obs.domain.clone(),
+            text: obs.visible_text.clone(),
+            headings: obs.headings.clone(),
+            observation_ids: vec![obs.id.clone()],
+            content_hash: obs.content_hash.clone(),
+            summary: None,
+            ingested: false,
+        };
+        if let Some(recall) = self.lookup(&ep, now) {
+            self.widget.lock().unwrap().recall = Some(recall);
+            *self.heads_up.lock().unwrap() = Some(scope.to_owned());
+            self.ui_wake.notify_one();
+        }
+    }
+
+    /// Word matching first, then the local memory graph.
+    fn lookup(&self, ep: &Episode, now: chrono::DateTime<Utc>) -> Option<crate::memory::Recall> {
+        let recall = self.store.recall(ep, now).unwrap_or_else(|_| {
+            self.report("Could not read local memories.");
+            None
+        });
+        if recall.is_some() {
+            return recall;
+        }
+        self.store.graph_recall(ep, now, None).unwrap_or_else(|_| {
+            self.report("Could not read the local memory graph.");
+            None
+        })
+    }
+
     fn persist(&self, ep: Episode, current: bool) -> Option<Episode> {
         if !self.store.capturing() {return None;}
         let legacy = crate::episodes::hash_text(&format!("{}|{}|{}", ep.app, ep.domain.as_deref().unwrap_or_default(), ep.text));
         let duplicate = self.store.episode_exists_hash(&ep.content_hash) || self.store.episode_exists_hash(&legacy);
-        if current {
+        let scope = crate::episodes::hash_text(&format!("{}|{}|{:?}", ep.app, ep.window_title, ep.url));
+        let already = current
+            && self.heads_up.lock().unwrap().as_deref() == Some(scope.as_str())
+            && self.widget.lock().unwrap().recall.is_some();
+        if current && already {
+            // The heads-up card for this context is still showing; keep it.
+        } else if current {
             let unchanged = self.last_episode.lock().unwrap().as_ref()
                 .is_some_and(|last| last.content_hash == ep.content_hash);
             if unchanged { return None; }
             // Look up prior evidence before indexing this screen to prevent self-matches.
-            let now = Utc::now();
-            let mut recall = self.store.recall(&ep, now).unwrap_or_else(|_| {
-                self.report("Could not read local memories.");
-                None
-            });
-            // Word matching found nothing: follow the local graph from this
-            // app, site, repository and screen terms to linked memories.
-            if recall.is_none() {
-                recall = self.store.graph_recall(&ep, now, None).unwrap_or_else(|_| {
-                    self.report("Could not read the local memory graph.");
-                    None
-                });
-            }
+            let recall = self.lookup(&ep, Utc::now());
             let mut w = self.widget.lock().unwrap();
             w.suggestion = None;
             w.recall = recall;
@@ -1042,7 +1087,8 @@ mod tests {
         let app = super::App::open(dir.path().into());
         let compose = frame("New message - Gmail", "Cold email to stores about supply shortages and inventory", "https://mail.example/");
         app.observe_at(compose.clone(),app.changes.subscribe(),start+Duration::minutes(2));
-        assert!(app.widget.lock().unwrap().recall.is_none());
+        // A newly opened page is checked straight away (proactive heads-up).
+        assert!(app.widget.lock().unwrap().recall.is_some());
         app.observe_at(compose.clone(),app.changes.subscribe(),start+Duration::seconds(123));
         let hit = app.widget.lock().unwrap().recall.clone().unwrap();
         assert_eq!(hit.memory.name,"beacon");
@@ -1261,5 +1307,44 @@ mod tests {
         assert_eq!(body["model"], "mock/chosen-model");
         let prompt = body["messages"][0]["content"].as_str().unwrap();
         assert!(prompt.contains("e1"));
+    }
+
+    #[test]
+    fn opening_a_related_page_pops_a_heads_up_without_typing_or_waiting_for_stability() {
+        use crate::sources::{observation_from_browser, BrowserFrameIn};
+        use chrono::Duration;
+        let dir = tempfile::tempdir().unwrap();
+        let app = super::App::open(dir.path().into());
+        app.store.set_kv("consented","1").unwrap();
+        app.store.set_kv("paused","0").unwrap();
+        let frame = |title: &str, text: &str, url: &str| {
+            observation_from_browser(BrowserFrameIn {
+                title: Some(title.into()), url: Some(url.into()),
+                visible_text: Some(text.into()), ..Default::default()
+            }, &[]).unwrap()
+        };
+        let now = chrono::Utc::now();
+        let notes = frame("Project Atlas notes", "Project Atlas helps clinics automate patient intake. Next step: finish the intake form.", "https://wiki.harbor.test/atlas");
+        app.observe_at(notes.clone(), app.changes.subscribe(), now - Duration::days(2));
+        app.observe_at(notes, app.changes.subscribe(), now - Duration::days(2) + Duration::seconds(3));
+        assert_eq!(app.store.episode_count(), 1);
+        app.leave_context();
+
+        // Opening another page on the same wiki, with no shared words, is enough.
+        let board = frame("Weekly board", "Columns are ready for the standup agenda and the rota.", "https://wiki.harbor.test/board");
+        app.observe_at(board.clone(), app.changes.subscribe(), now);
+        let hit = app.widget.lock().unwrap().recall.clone().expect("heads-up on open");
+        assert_eq!(hit.memory.name, "Atlas");
+
+        // The stable-screen pass keeps the card instead of clearing it.
+        app.observe_at(board.clone(), app.changes.subscribe(), now + Duration::seconds(2));
+        assert!(app.widget.lock().unwrap().recall.is_some());
+
+        // An unrelated site in the same browser does not pop anything.
+        app.handle_recall(&hit.memory.id, false).unwrap();
+        let weather = frame("Weather", "Light rain expected in the afternoon near the coast.", "https://forecast.example/today");
+        app.observe_at(weather.clone(), app.changes.subscribe(), now + Duration::minutes(10));
+        app.observe_at(weather, app.changes.subscribe(), now + Duration::minutes(10) + Duration::seconds(2));
+        assert!(app.widget.lock().unwrap().recall.is_none());
     }
 }
