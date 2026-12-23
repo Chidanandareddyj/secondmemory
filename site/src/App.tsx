@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import hero from "./assets/nimbus/nimbus-hero-cut.webp";
 import peek from "./assets/nimbus/nimbus-peek.webp";
 import p1 from "./assets/nimbus/nimbus-p1.webp";
@@ -150,6 +150,7 @@ function Demo() {
     setScene(key);
     setCopied(false);
     setIgnored(false);
+    if (SCENES[key].ticket) window.dispatchEvent(new CustomEvent("nimbus:curious"));
     setStatus(
       SCENES[key].ticket
         ? `I think ${SCENES[key].ticket!.title} fits here.`
@@ -170,6 +171,7 @@ function Demo() {
       /* clipboard may be unavailable; the demo state still shows */
     }
     setCopied(true);
+    window.dispatchEvent(new CustomEvent("nimbus:copy"));
     setStatus("Copied. Paste it wherever you like — I never send a message for you.");
   };
   const ignore = () => {
@@ -358,13 +360,262 @@ function PanelDemo() {
           <b>Local memories</b>, <b>Snapshots</b>, <b>Reminders</b> and the optional <b>Cloud</b> settings.
         </p>
         <p>Right-click for Open, Pause or Resume capture, Settings and Quit.</p>
-        <button className="obtn big" onClick={() => setPaused((v) => !v)} aria-pressed={paused}>
+        <button className="obtn big" onClick={() => { const v = !paused; setPaused(v); window.dispatchEvent(new CustomEvent(v ? "nimbus:sleepy" : "nimbus:wake")); }} aria-pressed={paused}>
           {paused ? "Resume capture" : "See the paused state"}
         </button>
       </div>
     </div>
   );
 }
+
+/* Painted Nimbus scroll companion: the ORIGINAL painted art, brought to
+   life with body physics — spring travel, hop arcs, squash-and-stretch,
+   breathing, landing bounce, cursor excitement. Pose changes crossfade
+   mid-hop so there is never a hard pop; the life is in the motion.
+   Enhancement only: no-JS / reduced-motion keep the static page. */
+const POSES: Record<string, string> = { hero, peek, p1, p2, p3, p4, p5, p6 };
+type Mood = "normal" | "happy" | "curious" | "sleepy" | "greet";
+const POSE_MOOD: Record<string, Mood> = {
+  hero: "greet", p2: "curious", p1: "normal", p3: "curious", p6: "sleepy", peek: "greet",
+};
+const MOOD_POSE: Record<Mood, string | null> = {
+  normal: null, happy: "p4", curious: "p2", sleepy: "p5", greet: null,
+};
+
+function Companion() {
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    const el = ref.current;
+    if (!el) return;
+    const bodyEl = el.querySelector<HTMLElement>(".cmp-body")!;
+    const imgA = el.querySelector<HTMLImageElement>(".cmp-a")!;
+    const imgB = el.querySelector<HTMLImageElement>(".cmp-b")!;
+    const shadow = el.querySelector<HTMLElement>(".cmp-shadow")!;
+    const zzz = el.querySelector<HTMLElement>(".cmp-zzz")!;
+    // preload poses lazily so they never compete with first paint
+    const preload = () => Object.values(POSES).forEach((src, i) =>
+      setTimeout(() => { const im = new Image(); im.src = src; }, i * 220));
+    if ("requestIdleCallback" in window) requestIdleCallback(preload, { timeout: 3500 });
+    else setTimeout(preload, 1800);
+    const startTimer = setTimeout(() => document.body.classList.add("companion-on"), 650);
+
+    // crossfading pose layers
+    let front = imgA, back = imgB, curPose = "";
+    const setPose = (pose: string) => {
+      if (pose === curPose || !POSES[pose]) return;
+      curPose = pose;
+      back.src = POSES[pose];
+      back.style.opacity = "1";
+      front.style.opacity = "0";
+      [front, back] = [back, front];
+    };
+
+    type Key = { s: number; x: number; y: number; w: number; pose: string; docTop: number };
+    let cached: Key[] | null = null;
+    const keys = (): Key[] => {
+      if (cached) return cached;
+      const vh = window.innerHeight;
+      const max = document.documentElement.scrollHeight - vh;
+      const sy = window.scrollY;
+      cached = Array.from(document.querySelectorAll<HTMLElement>("[data-anchor]")).map((a) => {
+        let r = a.getBoundingClientRect();
+        if (r.width === 0 && a.dataset.anchorFallback) {
+          const f = document.querySelector(a.dataset.anchorFallback)!.getBoundingClientRect();
+          const w = Math.min(84, f.width * 0.22);
+          r = new DOMRect(f.right - w - 14, f.top + 14, w, w * 0.95);
+        }
+        const docTop = r.top + sy;
+        const s = Math.max(0, Math.min(max, docTop + r.height / 2 - vh * 0.45));
+        return { s, x: r.left, y: docTop - s, w: window.innerWidth <= 700 ? Math.min(r.width, 68) : r.width, pose: a.dataset.pose || "p1", docTop };
+      }).sort((a, b) => a.s - b.s)
+        .map((k, i, arr) => {
+          if (i > 0 && k.s < arr[i - 1].s + 240) {
+            k.s = Math.min(max, arr[i - 1].s + 240);
+            k.y = k.docTop - k.s;
+          }
+          return k;
+        });
+      return cached;
+    };
+    const invalidate = () => { cached = null; };
+    const target = (sy: number) => {
+      const ks = keys();
+      if (sy <= ks[0].s) return { x: ks[0].x, y: ks[0].y, w: ks[0].w, pose: ks[0].pose, hop: 0, t: 0 };
+      for (let i = 1; i < ks.length; i++) {
+        if (sy <= ks[i].s) {
+          const a = ks[i - 1], b = ks[i];
+          const t = (sy - a.s) / Math.max(1, b.s - a.s);
+          const e = t * t * (3 - 2 * t);
+          const dist = Math.hypot(b.x - a.x, b.y - a.y);
+          return {
+            x: a.x + (b.x - a.x) * e,
+            y: a.y + (b.y - a.y) * e,
+            w: a.w + (b.w - a.w) * e,
+            pose: t < 0.45 ? a.pose : b.pose,
+            hop: Math.sin(Math.PI * t) * Math.min(72, 20 + dist * 0.18),
+            t,
+          };
+        }
+      }
+      const last = ks[ks.length - 1];
+      return { x: last.x, y: last.y, w: last.w, pose: last.pose, hop: 0, t: 1 };
+    };
+
+    let pos: { x: number; y: number; w: number } | null = null;
+    let vel = { x: 0, y: 0, w: 0 };
+    let mood: Mood = "greet";
+    let moodUntil = performance.now() + 2800;
+    let anchorMood: Mood = "greet";
+    let pointer: { x: number; y: number } | null = null;
+    let raf = 0;
+    let last = performance.now();
+    let wasTravelling = false;
+    let landAt = 0; // landing squash start
+    let landPower = 0;
+    let shuffleAt = performance.now() + 5000;
+    let shuffleStart = 0;
+    let exciteAt = 0;
+    let greetStart = performance.now();
+    const setMood = (m: Mood, ms: number) => {
+      mood = m; moodUntil = performance.now() + ms;
+      if (m === "greet") greetStart = performance.now();
+    };
+    const onCopy = () => setMood("happy", 3000);
+    const onCurious = () => setMood("curious", 2600);
+    const onSleepy = () => setMood("sleepy", 6500);
+    const onWake = () => setMood("greet", 2000);
+    const onPointer = (ev: PointerEvent) => { pointer = { x: ev.clientX, y: ev.clientY }; };
+    window.addEventListener("nimbus:copy", onCopy);
+    window.addEventListener("nimbus:curious", onCurious);
+    window.addEventListener("nimbus:sleepy", onSleepy);
+    window.addEventListener("nimbus:wake", onWake);
+    window.addEventListener("pointermove", onPointer, { passive: true });
+    window.addEventListener("resize", invalidate);
+    window.addEventListener("click", invalidate, true);
+
+    const frame = (now: number) => {
+      raf = requestAnimationFrame(frame);
+      if (document.hidden) { last = now; return; }
+      const rawDt = (now - last) / 1000;
+      if (rawDt < 0.032 && !wasTravelling && mood === "normal") return; // idle at ~30fps
+      const dt = Math.min(0.05, rawDt);
+      last = now;
+      const t = target(window.scrollY);
+      const tMood = POSE_MOOD[t.pose] || "normal";
+      if (tMood !== anchorMood) {
+        anchorMood = tMood;
+        if (now > moodUntil) setMood(anchorMood, anchorMood === "greet" ? 2800 : 1400);
+      }
+      if (now > moodUntil && mood !== anchorMood) mood = anchorMood;
+      setPose(MOOD_POSE[mood] || t.pose);
+      if (!pos) pos = { x: t.x, y: t.y, w: t.w };
+      // soft under-damped spring — smooth follow with a gentle overshoot
+      const k = 34, c = 10.2;
+      vel.x += ((t.x - pos.x) * k - vel.x * c) * dt;
+      vel.y += ((t.y - pos.y) * k - vel.y * c) * dt;
+      vel.w += ((t.w - pos.w) * k - vel.w * c) * dt;
+      pos.x += vel.x * dt; pos.y += vel.y * dt; pos.w += vel.w * dt;
+      const speed = Math.hypot(vel.x, vel.y);
+      const travelling = speed > 30 || t.hop > 6;
+      if (wasTravelling && !travelling) { landAt = now; landPower = Math.min(1, speed / 300 + 0.45); }
+      wasTravelling = travelling;
+      const time = now / 1000;
+      const sleepy = mood === "sleepy";
+
+      // idle life: breathing, bob, occasional shuffle hop
+      const breath = Math.sin(time * (sleepy ? 1.05 : 1.85)) * (sleepy ? 0.02 : 0.013);
+      let hopY = -t.hop;
+      let squashX = 1 + breath, squashY = 1 - breath;
+      const bob = travelling ? 0 : Math.sin(time * 1.85) * 2.4;
+      if (!travelling && !sleepy && now > shuffleAt) { shuffleStart = now; shuffleAt = now + 5200 + Math.random() * 5200; }
+      const shP = (now - shuffleStart) / 560;
+      if (shP >= 0 && shP < 1 && !travelling) {
+        hopY -= Math.sin(Math.PI * shP) * 13;
+        const sq = Math.sin(Math.PI * shP);
+        squashY += sq * 0.07; squashX -= sq * 0.045;
+      }
+      // travel stretch + landing squash bounce
+      if (travelling) {
+        const stretch = Math.min(0.15, speed / 2400) + t.hop / 900;
+        squashY += stretch; squashX -= stretch * 0.62;
+      }
+      const landP = (now - landAt) / 620;
+      if (landAt && landP < 1) {
+        const sq = Math.sin(Math.PI * Math.min(1, landP * 1.6)) * (1 - landP) * 0.16 * landPower;
+        squashY -= sq; squashX += sq * 0.8;
+        hopY -= Math.max(0, Math.sin(Math.PI * (landP - 0.25) / 0.75)) * 7 * landPower * (landP > 0.25 ? 1 : 0);
+      }
+      // moods
+      let tilt = Math.sin(time * 0.65) * 1.7;
+      if (mood === "happy") {
+        const b = Math.abs(Math.sin(time * 7.2));
+        hopY -= b * 19;
+        squashY += (b - 0.5) * 0.15; squashX -= (b - 0.5) * 0.1;
+        tilt += Math.sin(time * 7.2) * 4;
+      } else if (mood === "curious") {
+        tilt += 6 + Math.sin(time * 2.6) * 2.4;
+        hopY -= Math.max(0, Math.sin(time * 3.1)) * 4;
+      } else if (sleepy) {
+        squashY *= 0.94; squashX *= 1.035;
+        tilt += 3.2 + Math.sin(time * 1.05) * 0.8;
+      } else if (mood === "greet") {
+        const gp = (now - greetStart) / 1000;
+        if (gp < 2.4) tilt += Math.sin(gp * 8.5) * 6.5 * Math.exp(-gp * 1.15);
+        hopY -= Math.max(0, Math.sin(gp * 6.2)) * 8 * Math.exp(-gp * 1.3);
+      }
+      // cursor proximity: lean toward it, excited hop when close (desktop)
+      let lean = Math.max(-12, Math.min(12, vel.x * 0.02));
+      if (pointer && window.innerWidth > 700 && !sleepy) {
+        const cx = pos.x + pos.w / 2, cy = pos.y + pos.w * 0.45;
+        const dx = pointer.x - cx, dy = pointer.y - cy;
+        const d = Math.hypot(dx, dy);
+        if (d < 340) {
+          lean += Math.max(-7, Math.min(7, dx / 42)) * (1 - d / 340);
+          tilt += Math.max(-4, Math.min(4, dx / 70)) * (1 - d / 340);
+          if (d < 150 && now - exciteAt > 2600 && !travelling) {
+            exciteAt = now; shuffleStart = now;
+          }
+        }
+      }
+      const lift = Math.max(0, -hopY);
+      el.style.transform =
+        `translate3d(${pos.x}px, ${pos.y + bob + hopY}px, 0) rotate(${lean}deg) scale(${pos.w / 130})`;
+      el.style.opacity = "1";
+      bodyEl.style.transform = `rotate(${tilt}deg) scale(${squashX}, ${squashY})`;
+      const shScale = Math.max(0.45, 1 - lift / 130);
+      shadow.style.transform =
+        `translate(-50%, 0) scale(${shScale}, 1)`;
+      shadow.style.opacity = String(0.34 * shScale + 0.05);
+      zzz.style.opacity = sleepy ? String(0.5 + Math.sin(time * 1.5) * 0.4) : "0";
+      zzz.style.transform = `translateY(${Math.sin(time * 1.5) * -4}px) rotate(6deg)`;
+    };
+    const rafTimer = setTimeout(() => { raf = requestAnimationFrame(frame); }, 650);
+    return () => {
+      clearTimeout(startTimer); clearTimeout(rafTimer);
+      cancelAnimationFrame(raf);
+      window.removeEventListener("nimbus:copy", onCopy);
+      window.removeEventListener("nimbus:curious", onCurious);
+      window.removeEventListener("nimbus:sleepy", onSleepy);
+      window.removeEventListener("nimbus:wake", onWake);
+      window.removeEventListener("pointermove", onPointer);
+      window.removeEventListener("resize", invalidate);
+      window.removeEventListener("click", invalidate, true);
+      document.body.classList.remove("companion-on");
+    };
+  }, []);
+  return (
+    <div className="companion" ref={ref} aria-hidden="true">
+      <div className="cmp-shadow" />
+      <div className="cmp-body">
+        <img className="cmp-img cmp-a" src={hero} alt="" draggable={false} fetchPriority="low" decoding="async" />
+        <img className="cmp-img cmp-b" src={hero} alt="" draggable={false} fetchPriority="low" decoding="async" style={{ opacity: 0 }} />
+      </div>
+      <span className="cmp-zzz">z z</span>
+    </div>
+  );
+}
+
 
 export default function App() {
   useEffect(() => {
@@ -431,12 +682,13 @@ export default function App() {
                 <img className="demo-peek" src={p3} alt="" width="120" height="105" />
               </div>
             </ComposeWindow>
-            <img className="hero-nimbus" fetchPriority="high" src={hero} alt="" width="190" height="168" />
+            <img className="hero-nimbus anchor-static" data-anchor data-pose="hero" fetchPriority="high" src={hero} alt="" width="190" height="168" />
             <Tray />
           </div>
         </section>
 
         <section className="wrap section" id="try-it">
+          <span className="companion-perch perch-try" data-anchor data-pose="p2" aria-hidden="true" />
           <span className="lbl sec-lbl">Try it</span>
           <h2>
             A small note, only when it <em>belongs</em>
@@ -455,7 +707,7 @@ export default function App() {
           </h2>
           <div className="steps">
             <article className="step">
-              <img src={p1} alt="" width="110" height="109" />
+              <img className="anchor-static" data-anchor data-pose="p1" src={p1} alt="" width="110" height="109" />
               <span className="lbl">Step one</span>
               <h3>I pay attention from the tray</h3>
               <p>
@@ -465,7 +717,7 @@ export default function App() {
               <Tray />
             </article>
             <article className="step">
-              <img src={p3} alt="" width="124" height="109" />
+              <img className="anchor-static" data-anchor data-pose="p3" src={p3} alt="" width="124" height="109" />
               <span className="lbl">Step two</span>
               <h3>The note shows up where you're writing</h3>
               <p>
@@ -475,7 +727,7 @@ export default function App() {
               <Ticket small title="Maya" sub="Maya prefers dark chocolate and almond cake for birthdays." />
             </article>
             <article className="step">
-              <img src={p2} alt="" width="110" height="109" />
+              <img className="anchor-static" data-anchor data-pose="p2" src={p2} alt="" width="110" height="109" />
               <span className="lbl">Step three</span>
               <h3>Open the panel for everything behind it</h3>
               <p>
@@ -493,6 +745,7 @@ export default function App() {
         </section>
 
         <section className="wrap section" id="panel">
+          <span className="companion-perch perch-panel" data-anchor data-pose="p1" aria-hidden="true" />
           <span className="lbl sec-lbl">Inside the panel</span>
           <h2>
             Everything I've kept, in <em>one</em> place
@@ -521,11 +774,12 @@ export default function App() {
                 the denylist before viewing sensitive content.
               </p>
             </div>
-            <img className="privacy-nimbus" src={p6} alt="" width="130" height="124" />
+            <img className="privacy-nimbus anchor-static" data-anchor data-pose="p6" data-anchor-fallback=".privacy-card" src={p6} alt="" width="130" height="124" />
           </div>
         </section>
 
         <section className="wrap section" id="faq">
+          <span className="companion-perch perch-faq" data-anchor data-pose="peek" aria-hidden="true" />
           <span className="lbl sec-lbl">FAQ</span>
           <h2>
             A few things you might <em>wonder</em>
@@ -587,8 +841,9 @@ export default function App() {
         </section>
       </main>
 
+      <Companion />
       <footer className="footer">
-        <img src={peek} alt="" width="110" height="94" />
+        <img className="anchor-static" data-anchor data-pose="peek" src={peek} alt="" width="110" height="94" />
         <p className="foot-name">Second Memory</p>
         <p>
           Made by <a href="https://www.chidanandareddy.tech/">Chidananda Reddy Jonnala</a>

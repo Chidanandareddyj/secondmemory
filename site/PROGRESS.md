@@ -38,3 +38,28 @@ Notes (sky)
   without sky measured 90 mobile that day (96 when first built), so
   part of the drop is machine variance, part is infinite-animation
   cost in software-rendered headless Chrome.
+- [x] Nimbus scroll companion: one fixed Nimbus travels between the
+  data-anchor spots (hero, Try-it perch, three steps staggered, panel
+  perch, privacy, FAQ perch, footer), pose swaps with a squash pop,
+  idle float, travel tilt + arc. Demo/panel mockups keep their internal
+  poses. Statics hide only via JS class; reduced-motion/no-JS unchanged.
+  Lighthouse: mobile 86, desktop 99 (a11y/best-practices/SEO 100).
+- [x] Animated vector Nimbus companion: layered SVG recreation of the
+  painted art (cloud body, blue underside, star, glossy eyes, cheeks,
+  arms, feet), procedural animation — breathing, blinking, gaze follows
+  cursor/wanders, spring travel with hop arcs, squash-and-stretch, lean,
+  feet patter, arm swing/wave, expressions (happy bounce + arc eyes on
+  demo Copy, curious tilt on suggestion, sleepy droop + Zzz at privacy /
+  panel paused, wave at hero/footer). No more image swaps; static
+  sections keep the painted PNGs. Reduced-motion/no-JS unchanged.
+  Lighthouse: mobile 99, desktop 100 (a11y/best-practices/SEO 100);
+  JS 79 KB gzipped. Scroll video recorded for review.
+
+- Painted companion v3: vector recreation removed per user feedback ("not
+  closer to the character"). Travelling companion is now the original
+  painted Nimbus art with body-physics animation: spring travel, hop arcs,
+  squash-and-stretch, landing bounce, breathing, shuffle hops, cursor
+  lean/excitement, shadow ellipse, sleepy Zzz; pose changes crossfade
+  mid-hop. Build ok, JS ~78 KB gz, QA 24/24. Lighthouse desktop 99-100,
+  mobile 75-82 across runs on this machine (LCP-bound, high variance;
+  a11y/best-practices/SEO 100).
