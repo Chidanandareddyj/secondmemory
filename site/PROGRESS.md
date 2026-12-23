@@ -1,0 +1,40 @@
+# Landing page progress
+
+- [x] Read README, AGENTS.md, App.css, Popup/Panel/Welcome/TrayMenu, nimbus.ts
+- [x] Scaffold site/ (Vite + React + TypeScript, plain CSS), copy fonts + Nimbus art
+- [x] Page sections + interactive demo (Cold email / Picnic / Birthday, Copy, Ignore, Try again)
+- [x] Build, root build, extension tests
+- [x] Screenshots 390/1440 + demo states, visual fix pass, no overflow 360–1920
+- [x] Lighthouse: mobile 96 / 100 / 100 / 100, desktop 100 across (QA harness run)
+- [x] Push branch, open PR (#2)
+
+Notes
+- All 9 bundled TTFs and all Nimbus PNGs are copied into site/src/assets/.
+  The page declares only the 5 font faces it uses, as woff2 copies of those
+  TTFs (~176 KB total instead of ~510 KB), and loads Nimbus as resized webp
+  copies; originals stay in the repo. This is what gets mobile Lighthouse
+  performance to 96.
+- og:image / twitter:image are root-relative (/og.png) until the deploy
+  domain exists. Scrapers need an absolute URL — fix at deploy time.
+- Sitemap lists a placeholder Vercel origin; update it with the real domain.
+- No release or installer exists, so the page links to GitHub only.
+- [x] Nimbus sky background + motion (sky drift, Nimbus float, section reveal)
+
+Notes (sky)
+- Page background is the supplied sky-bg.jpg (2880x1400, in
+  site/src/assets/), painted on a position:fixed body::before layer
+  (z-index:-1) instead of background-attachment:fixed, which iOS Safari
+  handles badly. background-size cover, center top, no-repeat;
+  auto 100% under 700px. Cream grid remains inside the app panel only.
+- CSS references sky-bg.webp, an 8 KB derivative (1920w, q72) of the
+  187 KB JPG, which stays in the repo as source. The JPG alone dropped
+  mobile Lighthouse performance to ~73 in headless testing.
+- Motion: 80s sky drift (transform only), gentle Nimbus float, ticket
+  pop-in (existing), section fade/rise via IntersectionObserver once,
+  button transitions, Copy check pop. All off under
+  prefers-reduced-motion; content visible without JS.
+- Lighthouse after sky+motion: mobile ~80-85, desktop 99-100
+  (performance; a11y/best-practices/SEO 100). Same-machine baseline
+  without sky measured 90 mobile that day (96 when first built), so
+  part of the drop is machine variance, part is infinite-animation
+  cost in software-rendered headless Chrome.
