@@ -144,7 +144,7 @@ function Demo() {
   const [scene, setScene] = useState<SceneKey | null>(null);
   const [copied, setCopied] = useState(false);
   const [ignored, setIgnored] = useState(false);
-  const [status, setStatus] = useState("Pick a scene. Nimbus remembers Atlas, a clinic project, and Maya's birthday preference.");
+  const [status, setStatus] = useState("Pick a scene. In this demo, Nimbus remembers Atlas, a clinic project, and what Maya likes for her birthday.");
 
   const pick = (key: SceneKey) => {
     setScene(key);
@@ -160,7 +160,7 @@ function Demo() {
     setScene(null);
     setCopied(false);
     setIgnored(false);
-    setStatus("Pick a scene. Nimbus remembers Atlas, a clinic project, and Maya's birthday preference.");
+    setStatus("Pick a scene. In this demo, Nimbus remembers Atlas, a clinic project, and what Maya likes for her birthday.");
   };
   const copy = async () => {
     if (!scene || !SCENES[scene].ticket) return;
@@ -224,7 +224,7 @@ function Demo() {
           <div className="demo-empty">
             <img src={p2} alt="" width="150" height="149" />
             <p>
-              This is the app's own <b>“Try a recommendation”</b> demo, with its sample data.
+              This is the same <b>“Try a recommendation”</b> demo that ships with the app, using its sample data.
               <br />
               Pick <b>Cold email</b>, <b>Picnic</b> or <b>Birthday</b> above.
             </p>
@@ -351,11 +351,11 @@ function PanelDemo() {
       </div>
       <div className="panel-side">
         <h3>
-          The panel holds the <em>whole</em> story
+          The panel is where each note <em>opens up</em>
         </h3>
         <p>
-          Left-click the tray icon and the panel opens: the current suggestion, then tabs for{" "}
-          <b>Local memories</b>, <b>Snapshots</b>, <b>Reminders</b> and <b>Cloud</b>.
+          Left-click the tray icon to see the current note and where it came from, then browse{" "}
+          <b>Local memories</b>, <b>Snapshots</b>, <b>Reminders</b> and the optional <b>Cloud</b> settings.
         </p>
         <p>Right-click for Open, Pause or Resume capture, Settings and Quit.</p>
         <button className="obtn big" onClick={() => setPaused((v) => !v)} aria-pressed={paused}>
@@ -404,12 +404,16 @@ export default function App() {
       <main id="top">
         <section className="hero wrap">
           <div className="hero-text">
-            <span className="lbl hero-lbl">A Windows tray app</span>
+            <span className="lbl hero-lbl">A little helper in your Windows tray</span>
             <h1>
-              Hi, I'm <em>Nimbus</em>.<br />I remember things for you.
+              Hi, I'm <em>Nimbus</em>.<br />I keep the details
+              <br />
+              you'd otherwise go looking for.
             </h1>
             <p className="lede">
-              Second Memory is a Windows tray app. It remembers what you worked on and brings it back when you need it.
+              The project you were halfway through, the decision you made last week, the small preference you mentioned
+              once. I stay in your Windows tray, notice what you work on, and bring the right detail back under your
+              cursor the moment you're writing about it again.
             </p>
             <div className="hero-cta">
               <a className="bpill big" href={GH}>
@@ -419,7 +423,7 @@ export default function App() {
                 Try the demo
               </a>
             </div>
-            <p className="hero-note">Local recall needs no API keys. There is no installer yet — the code is on GitHub.</p>
+            <p className="hero-note">It works on your own device, with no API keys. There's no installer yet, so for now the code lives on GitHub.</p>
           </div>
           <div className="desktop hero-desktop" aria-label="Illustration: a compose window with a Nimbus suggestion ticket under the text cursor">
             <ComposeWindow title="Compose — Gmail" text="New message. Cold outreach to clinics about patient intake. Send">
@@ -436,10 +440,11 @@ export default function App() {
         <section className="wrap section" id="try-it">
           <span className="lbl sec-lbl">Try it</span>
           <h2>
-            A little note, right when it <em>fits</em>
+            A small note, only when it <em>belongs</em>
           </h2>
           <p className="sec-lede">
-            I found something that might help — or I stay quiet. Try the three scenes from the app's own demo.
+            When what you're writing matches something I remember, a note appears. When it doesn't, I stay quiet. Try the
+            three scenes from the app's own demo and see the difference.
           </p>
           <Demo />
         </section>
@@ -447,36 +452,36 @@ export default function App() {
         <section className="wrap section" id="how-it-works">
           <span className="lbl sec-lbl">How it works</span>
           <h2>
-            Quiet in the tray, <em>helpful</em> on screen
+            From what you worked on to the note you <em>need</em>
           </h2>
           <div className="steps">
             <article className="step">
               <img src={p1} alt="" width="110" height="109" />
               <span className="lbl">Step one</span>
-              <h3>It stays in the tray</h3>
+              <h3>I pay attention from the tray</h3>
               <p>
-                After you consent, Second Memory captures visible text from the foreground window and browser pages, using OCR when
-                needed. It groups what it sees into local memories: projects, decisions, preferences, plans and references.
+                Once you turn it on, I read the text that's visible in the window you're using, and I keep what's worth
+                remembering: projects, decisions, preferences, plans and references. It stays on your device unless you turn on the optional cloud features.
               </p>
               <Tray />
             </article>
             <article className="step">
               <img src={p3} alt="" width="124" height="109" />
               <span className="lbl">Step two</span>
-              <h3>A little note pops up under your cursor</h3>
+              <h3>The note shows up where you're writing</h3>
               <p>
-                When the screen you are on matches something it remembers, a small ticket appears just under the text cursor: a
-                title, one line, and a Copy button. Weak matches stay quiet.
+                When the screen in front of you matches something I kept, a small note appears just under your cursor, with one
+                line and a Copy button. If the match is weak, nothing appears, so I'm never in your way.
               </p>
               <Ticket small title="Maya" sub="Maya prefers dark chocolate and almond cake for birthdays." />
             </article>
             <article className="step">
               <img src={p2} alt="" width="110" height="109" />
               <span className="lbl">Step three</span>
-              <h3>The full details live in the panel</h3>
+              <h3>Open the panel for everything behind it</h3>
               <p>
-                Open the panel for the current suggestion and everything behind it: local memories, snapshots, reminders and the
-                optional cloud settings. The app never sends a message for you.
+                The panel shows the current note along with what it came from: your saved memories, snapshots of what was on
+                screen, and reminders. I only hand you the words. What you paste, and where, is always up to you.
               </p>
               <div className="mini-tabs" aria-hidden="true">
                 <span className="on">Local memories</span>
@@ -491,7 +496,7 @@ export default function App() {
         <section className="wrap section" id="panel">
           <span className="lbl sec-lbl">Inside the panel</span>
           <h2>
-            Everything I remember, in <em>one</em> place
+            Everything I've kept, in <em>one</em> place
           </h2>
           <PanelDemo />
         </section>
@@ -499,12 +504,12 @@ export default function App() {
         <section className="wrap section" id="privacy">
           <span className="lbl sec-lbl">Privacy</span>
           <h2>
-            Private by <em>design</em>
+            What I notice <em>stays with you</em>
           </h2>
           <div className="privacy-card">
             <ul className="facts">
-              <li>Local recall works without any API keys.</li>
-              <li>Memories are stored locally, on your device.</li>
+              <li>Remembering and bringing details back happens on your device, with no API keys.</li>
+              <li>Your memories are stored locally, on your own computer.</li>
               <li>On Windows, saved keys and captured content are protected with user-scoped DPAPI.</li>
               <li>Cloud summaries, model providers and Supermemory are optional. When you configure them, they send eligible captured text to those services.</li>
               <li>Pause stops new capture.</li>
@@ -525,31 +530,31 @@ export default function App() {
         <section className="wrap section" id="faq">
           <span className="lbl sec-lbl">FAQ</span>
           <h2>
-            Questions, <em>answered</em> plainly
+            A few things you might <em>wonder</em>
           </h2>
           <div className="faq">
             <details>
               <summary>Which operating system does it support?</summary>
-              <p>Windows. Second Memory is a Windows tray app, with a browser companion extension for Chrome and Edge.</p>
+              <p>Windows. Second Memory lives in the Windows tray, and a companion extension for Chrome and Edge helps it read browser pages.</p>
             </details>
             <details>
               <summary>Do I need API keys?</summary>
               <p>
-                No. Local recall needs no API keys, and activity can accumulate locally without them. Keys are only for the optional
-                cloud features: summaries, model providers and Supermemory.
+                No. Remembering your work and bringing it back happens on your device, with no keys at all. Keys only matter if
+                you choose to turn on the optional cloud features: summaries, model providers and Supermemory.
               </p>
             </details>
             <details>
               <summary>What does it capture?</summary>
               <p>
-                After you consent, visible text from the foreground window and from browser pages, using OCR when needed. Browser
-                inputs and editable areas are excluded. It groups what it sees into local memories: projects, decisions,
-                preferences, plans and references.
+                Only after you turn it on: the text that's visible in the window you're using and on browser pages. It skips what
+                you type into browser fields, and it sorts what it sees into projects, decisions, preferences, plans and
+                references.
               </p>
             </details>
             <details>
               <summary>Does it send messages for me?</summary>
-              <p>No. The app never sends a message for you. A suggestion gives you a Copy button — what you paste, and where, is up to you.</p>
+              <p>No. A note comes with a Copy button, and that's as far as I go. What you paste, and where, is always up to you.</p>
             </details>
             <details>
               <summary>What does pausing do?</summary>
