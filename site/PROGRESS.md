@@ -6,7 +6,7 @@
 - [x] Build, root build, extension tests
 - [x] Screenshots 390/1440 + demo states, visual fix pass, no overflow 360–1920
 - [x] Lighthouse: mobile 96 / 100 / 100 / 100, desktop 100 across (QA harness run)
-- [ ] Push branch, open PR
+- [x] Push branch, open PR (#2)
 
 Notes
 - All 9 bundled TTFs and all Nimbus PNGs are copied into site/src/assets/.
