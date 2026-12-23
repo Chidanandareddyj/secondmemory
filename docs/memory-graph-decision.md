@@ -79,7 +79,12 @@ Reasons:
   intervention is itself disruptive. Interruption-budget work shows that fewer, better
   interruptions keep most of the benefit. So the graph decides *what* could be said, and
   cooldowns, stability and context-switch triggers decide *when*.
-- **Privacy.** Local edges stay encrypted on the device like the rest of the data.
+- **Privacy.** Captured content stays encrypted on the device like the rest of the data.
+  The graph tables do not store readable names: `memory_nodes.id` and the `src`/`dst`
+  of `memory_edges` are salted SHA-256 hashes (salt in `kv`), and `kind`/`rel` are
+  fixed category words. `local_evidence.topic` is also a hash of kind and name, and
+  its payload is sealed. Hashes are not encryption: someone with the database and the
+  salt could test guesses for short names, the same as the existing content hashes.
 
 Supermemory is not removed. When a key is saved it can still add semantic matches. Local
 recall stays first and immediate.

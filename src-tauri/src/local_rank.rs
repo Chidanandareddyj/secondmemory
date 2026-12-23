@@ -12,7 +12,7 @@
 //! or two memories are too close. No model is used. Feedback is read from the
 //! existing feedback table, one indexed query per lookup.
 use crate::domain::Episode;
-use crate::memory::{LexCandidate, Memory, Recall};
+use crate::memory::{terms, LexCandidate, Memory, Recall};
 use crate::storage::Store;
 use chrono::{DateTime, Duration, Utc};
 use rusqlite::Result;
@@ -76,6 +76,30 @@ fn unfinished(memory: &Memory) -> bool {
         && ["next step", "left off", "still need", "pending:", "blocked on", "todo:", "follow up", "need to", "remember to"]
             .iter()
             .any(|p| detail.contains(p))
+}
+
+const DONE: [&str; 6] = ["completed", "resolved", "done:", "finished", "closed", "deployed"];
+
+/// Memory consolidation: a task whose newer record says it is finished is
+/// superseded, even when that record was filed under a slightly different name
+/// ("Echo" vs "Echo. Next").
+fn superseded(memory: &Memory, all: &[(Memory, Vec<String>)]) -> bool {
+    let latest = &memory.sources[0];
+    if DONE.iter().any(|d| latest.detail.to_lowercase().contains(d)) {
+        return true;
+    }
+    let name = terms(&memory.name);
+    if name.is_empty() {
+        return false;
+    }
+    all.iter().any(|(other, _)| {
+        other.id != memory.id
+            && other.sources.first().is_some_and(|src| {
+                src.at > latest.at
+                    && DONE.iter().any(|d| src.detail.to_lowercase().contains(d))
+                    && name.is_subset(&terms(&format!("{} {}", other.name, src.title)))
+            })
+    })
 }
 
 /// Pull the actionable part out of a saved detail, if it has one.
@@ -270,6 +294,7 @@ impl Store {
         let graph = if composing { vec![] } else { self.graph_candidates(activity, now)? };
         let prefs = self.learning();
         let feedback = self.local_feedback(now);
+        let all = self.topics_for(now)?;
         let mut pool: HashMap<String, Candidate> = HashMap::new();
         for c in lex {
             let relevance = (f64::from(c.score) / LEX_SCALE).clamp(0.0, 1.0);
@@ -317,9 +342,25 @@ impl Store {
             if kind_weight <= -2 || self.cooling(&c.memory.id, now) {
                 continue;
             }
+            if superseded(&c.memory, &all) {
+                continue;
+            }
+            // Reopening a note and being shown that same note is not a
+            // recommendation. Returning to unfinished work is kept.
+            if !c.returning
+                && c.memory.sources[0].title == activity.window_title
+                && c.memory.sources[0].app == activity.app
+            {
+                continue;
+            }
             let fb = feedback.get(&c.memory.id);
             // Two explicit "not useful" votes silence a memory until it is seen again later.
             if fb.is_some_and(|f| f.negative >= 1.8) {
+                continue;
+            }
+            // Repeated dismissals or ignored popups mean this memory is not
+            // wanted in this period; stop offering it until the votes fade.
+            if fb.is_some_and(|f| f.dismissed + 0.5 * f.ignored >= 2.4) {
                 continue;
             }
             // Being on the same site or repository as a memory is a strong cue
@@ -539,6 +580,36 @@ mod eval {
                     s.insert_episode(&ep("p", "chrome.exe", "Party plan", None, "We decided on dark chocolate and almond cake for the party.", n - Duration::days(1))).unwrap();
                 },
                 screen: |n| ep("s", "chrome.exe", "Bakery", None, "Dark chocolate and almond cake menu", n),
+                expect: None,
+            },
+            Case {
+                name: "succession: opening the follow-up note recalls the linked project, no shared words",
+                build: |s, n| {
+                    s.insert_episode(&ep("a", "chrome.exe", "Project Atlas notes", Some("https://docs.atlas-notes.test/a"), "Project Atlas helps clinics automate patient intake. Next step: finish the intake form.", n - Duration::days(3))).unwrap();
+                    s.insert_episode(&ep("p", "notepad.exe", "Thursday visit", None, "Remember to bring the printed consent forms and the badge.", n - Duration::days(3) + Duration::minutes(10))).unwrap();
+                },
+                screen: |n| ep("s", "notepad.exe", "Thursday visit", None, "Agenda", n),
+                expect: Some("Atlas"),
+            },
+            Case {
+                name: "superseded: a task finished later is not offered as unfinished",
+                build: |s, n| {
+                    s.insert_episode(&ep("w", "Code.exe", "Echo - Visual Studio Code", None, "Project Echo. Next step: run the migration on staging before deploying.", n - Duration::days(3))).unwrap();
+                    s.insert_episode(&ep("done", "chrome.exe", "Echo - Deployments", None, "Migration completed and deployed", n - Duration::days(1))).unwrap();
+                },
+                screen: |n| ep("s", "Code.exe", "Echo - Visual Studio Code", None, "src/main.rs fn main", n),
+                expect: None,
+            },
+            Case {
+                name: "repeated dismissals: a memory dismissed three times stays quiet",
+                build: |s, n| {
+                    s.insert_episode(&ep("m", "chrome.exe", "Maya birthday", None, "Maya prefers dark chocolate and almond cake for birthdays.", n - Duration::days(1))).unwrap();
+                    let id = s.local_library().unwrap()[0].id.clone();
+                    for _ in 0..3 {
+                        s.note_local_feedback(&id, "dismissed").unwrap();
+                    }
+                },
+                screen: |n| ep("s", "chrome.exe", "Birthday shopping for Maya", None, "Bakery menu and gift ideas", n),
                 expect: None,
             },
             Case {

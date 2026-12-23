@@ -378,6 +378,11 @@ pub(crate) fn spread(
                     relation(&e.rel)
                 };
                 bump(topic.to_owned(), base, via);
+                // Opening a memory that followed another one is a cue for the
+                // earlier memory too (edges are stored earlier -> later).
+                if seed_is_topic && e.rel == "followed_by" {
+                    bump(topic.to_owned(), base * 0.6, "sequence");
+                }
                 // Succession: a topic reached directly can pass a little on to
                 // the topic that followed it.
                 if !seed_is_topic {
