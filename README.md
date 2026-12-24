@@ -71,9 +71,15 @@ The test runner detects Visual Studio via vswhere or uses an existing developer 
 ```
 src-tauri\run-tests.bat
 npm run test:extension
+npm run test:popup
 npm run tauri build -- --debug --no-bundle
 .\src-tauri\smoke-test.ps1
+.\src-tauri\popup-smoke-test.ps1 -Scenario close
+.\src-tauri\popup-smoke-test.ps1 -Scenario timeout
+.\src-tauri\popup-smoke-test.ps1 -Scenario copy
 ```
+
+The popup smoke tests use isolated app and Edge profiles, synthetic browser frames, and Python 3 for isolated SQLite checks. They verify full wrapped text, close, timeout and copy auto-hide while the app stays responsive.
 
 The Rust tests replay synthetic screens across restarts, including changed decisions, email outreach, unrelated activities, completion, dismissal and forgetting. These examples check the rules and do not estimate real-world accuracy.
 

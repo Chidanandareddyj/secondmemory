@@ -39,7 +39,7 @@ $bridge = $null
 try {
     $env:LOCALAPPDATA = $profileDir
     $env:WEBVIEW2_USER_DATA_FOLDER = Join-Path $profileDir "webview"
-    $widget = Start-Process -FilePath "$Bin\secondmemory.exe" -PassThru -WindowStyle Hidden
+    $widget = Start-Process -FilePath "$Bin\secondmemory.exe" -PassThru
     $deadline = [DateTime]::UtcNow.AddSeconds(60)
     $loaded = $false
     while ([DateTime]::UtcNow -lt $deadline) {
@@ -54,17 +54,26 @@ try {
             # The window can be recreated while startup is still settling.
             continue
         }
-        $condition = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty, "Save keys")
-        if ($window.FindFirst([Windows.Automation.TreeScope]::Descendants, $condition)) {
+        $consent = $window.FindAll([Windows.Automation.TreeScope]::Descendants, [Windows.Automation.Condition]::TrueCondition) |
+            Where-Object { $_.Current.ControlType -eq [Windows.Automation.ControlType]::Button -and
+                $_.Current.Name.EndsWith('start capturing') } |
+            Select-Object -First 1
+        if ($consent) {
             $loaded = $true
             break
         }
     }
     if (!$loaded -or !$widget.Responding) { throw "Onboarding did not render" }
+    $addKeys = $window.FindAll([Windows.Automation.TreeScope]::Descendants, [Windows.Automation.Condition]::TrueCondition) |
+        Where-Object { $_.Current.ControlType -eq [Windows.Automation.ControlType]::Button -and
+            $_.Current.Name -eq 'Add API keys (optional)' } |
+        Select-Object -First 1
+    if (!$addKeys) { throw 'Onboarding is missing the API key disclosure' }
+    $addKeys.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+    Start-Sleep -Milliseconds 500
     $openRouterDeadline = [DateTime]::UtcNow.AddSeconds(15)
     $openRouterUi = Get-OpenRouterUi $window
-    while ([DateTime]::UtcNow -lt $openRouterDeadline -and
-           (!$openRouterUi.Load -or !$openRouterUi.Combo -or !$openRouterUi.Key)) {
+    while ([DateTime]::UtcNow -lt $openRouterDeadline -and !$openRouterUi.Key) {
         # WebView2 may omit off-screen controls from the UIA tree until the page scrolls.
         try {
             $scrollable = $window.FindFirst(
@@ -83,8 +92,6 @@ try {
         $openRouterUi = Get-OpenRouterUi $window
     }
     $missing = @()
-    if (!$openRouterUi.Load) { $missing += 'button "Load OpenRouter models"' }
-    if (!$openRouterUi.Combo) { $missing += 'OpenRouter model select' }
     if (!$openRouterUi.Key) { $missing += 'OpenRouter API key field' }
     if ($missing.Count -gt 0) {
         throw "Onboarding missing OpenRouter UI: $($missing -join ', '). Found: $($openRouterUi.Matches -join '; ')"
