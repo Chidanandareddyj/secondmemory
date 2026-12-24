@@ -46,6 +46,18 @@ impl Default for Ui {
 const POPUP_IGNORE_MS: u64 = 12_000;
 const COPIED_HIDE_MS: u64 = 1_800;
 
+/// Read the deadline in a separate statement so its guard is dropped before
+/// the expired value is cleared by locking the same mutex again.
+fn clear_expired(deadline: &Mutex<Option<Instant>>, timeout: Duration) -> bool {
+    let at = *deadline.lock().unwrap();
+    if at.is_some_and(|at| at.elapsed() >= timeout) {
+        *deadline.lock().unwrap() = None;
+        true
+    } else {
+        false
+    }
+}
+
 fn current_id(state: &AppState) -> Option<String> {
     let w = state.0.widget.lock().unwrap();
     if let Some(r) = &w.recall {
@@ -66,6 +78,18 @@ fn visible(app: &AppHandle, label: &str) -> bool {
 /// A window is only "hidden" while it exists. Destroyed windows read as not visible.
 fn hide(app: &AppHandle, label: &str) {
     if let Some(w) = app.get_webview_window(label) {
+        #[cfg(windows)]
+        {
+            use windows::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_HIDE};
+            if let Ok(hwnd) = w.hwnd() {
+                // Match show_no_activate: apply visibility immediately instead of
+                // relying on a queued webview command while dismissal is returning.
+                unsafe {
+                    let _ = ShowWindow(windows::Win32::Foundation::HWND(hwnd.0), SW_HIDE);
+                }
+                return;
+            }
+        }
         let _ = w.hide();
     }
 }
@@ -140,7 +164,7 @@ struct WindowSpec {
 fn spec(label: &str) -> WindowSpec {
     match label {
         "panel" => WindowSpec { view: "panel", width: 424.0, height: 820.0, focus: true },
-        "popup" => WindowSpec { view: "popup", width: 510.0, height: 180.0, focus: false },
+        "popup" => WindowSpec { view: "popup", width: 510.0, height: 280.0, focus: false },
         "welcome" => WindowSpec { view: "welcome", width: 800.0, height: 540.0, focus: true },
         _ => WindowSpec { view: "menu", width: 228.0, height: 248.0, focus: true },
     }
@@ -410,9 +434,9 @@ pub fn sync(app: &AppHandle) {
         return;
     }
 
-    if let Some(at) = *ui.copied_at.lock().unwrap() {
-        if at.elapsed() >= Duration::from_millis(COPIED_HIDE_MS) {
-            *ui.copied_at.lock().unwrap() = None;
+    let copied = ui.copied_at.lock().unwrap().is_some();
+    if copied {
+        if clear_expired(&ui.copied_at, Duration::from_millis(COPIED_HIDE_MS)) {
             hide(app, "popup");
             *ui.shown_at.lock().unwrap() = None;
         }
@@ -443,17 +467,14 @@ pub fn sync(app: &AppHandle) {
         return;
     }
 
-    if let Some(at) = *ui.shown_at.lock().unwrap() {
-        if at.elapsed() >= Duration::from_millis(POPUP_IGNORE_MS) {
-            if let Some(topic) = id.strip_prefix("local:") {
-                let _ = state.0.store.note_local_feedback(topic, "ignored");
-            }
-            *ui.ignored_id.lock().unwrap() = Some(id);
-            *ui.shown_at.lock().unwrap() = None;
-            hide(app, "popup");
-            apply_tray(app, &ui, TrayKind::Waiting);
-            return;
+    if clear_expired(&ui.shown_at, Duration::from_millis(POPUP_IGNORE_MS)) {
+        if let Some(topic) = id.strip_prefix("local:") {
+            let _ = state.0.store.note_local_feedback(topic, "ignored");
         }
+        *ui.ignored_id.lock().unwrap() = Some(id);
+        hide(app, "popup");
+        apply_tray(app, &ui, TrayKind::Waiting);
+        return;
     }
 
     let last = ui.shown_id.lock().unwrap().clone();
@@ -553,15 +574,17 @@ pub fn on_tray(app: &AppHandle, event: TrayIconEvent) {
 
 #[tauri::command]
 pub fn ui_ignore_popup(app: AppHandle, ui: State<Ui>, state: State<AppState>) {
-    if let Some(id) = current_id(&state) {
-        if let Some(topic) = id.strip_prefix("local:") {
-            let _ = state.0.store.note_local_feedback(topic, "dismissed");
-        }
-        *ui.ignored_id.lock().unwrap() = Some(id);
+    let id = current_id(&state);
+    if let Some(id) = id.as_ref() {
+        *ui.ignored_id.lock().unwrap() = Some(id.clone());
     }
     *ui.shown_at.lock().unwrap() = None;
+    // Dismissal must not wait on SQLite: hide first, then record feedback.
     hide(&app, "popup");
     apply_tray(&app, &ui, TrayKind::Waiting);
+    if let Some(topic) = id.as_deref().and_then(|id| id.strip_prefix("local:")) {
+        let _ = state.0.store.note_local_feedback(topic, "dismissed");
+    }
 }
 
 #[tauri::command]
@@ -607,4 +630,31 @@ pub fn ui_hide_menu(app: AppHandle) {
 pub fn ui_quit(app: AppHandle) {
     QUIT.store(true, Ordering::SeqCst);
     app.exit(0);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn expired_deadline_is_cleared_and_can_be_locked_again() {
+        let deadline = Mutex::new(Some(
+            Instant::now() - Duration::from_millis(POPUP_IGNORE_MS),
+        ));
+        assert!(clear_expired(
+            &deadline,
+            Duration::from_millis(POPUP_IGNORE_MS)
+        ));
+        assert!(deadline.lock().unwrap().is_none());
+    }
+
+    #[test]
+    fn active_deadline_is_preserved() {
+        let deadline = Mutex::new(Some(Instant::now()));
+        assert!(!clear_expired(
+            &deadline,
+            Duration::from_millis(POPUP_IGNORE_MS)
+        ));
+        assert!(deadline.lock().unwrap().is_some());
+    }
 }

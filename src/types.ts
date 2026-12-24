@@ -204,7 +204,9 @@ export const cardFromWidget = (w: Widget): SuggestionCard | null => {
       kind: "local",
       id: `local:${memory.id}`,
       title: memory.name,
-      subtitle: oneLine(purpose?.detail || latest?.detail || memory.insight || w.recall.reason, 88),
+      subtitle: (purpose?.detail || latest?.detail || memory.insight || w.recall.reason)
+        .replace(/\s+/g, " ")
+        .trim(),
       whyNow: w.recall.reason,
       nextStep: next || undefined,
       sourceLine: source
@@ -223,7 +225,9 @@ export const cardFromWidget = (w: Widget): SuggestionCard | null => {
       kind: "cloud",
       id: `cloud:${s.memory_id}`,
       title: firstSentence(s.text),
-      subtitle: oneLine(s.text.length > firstSentence(s.text).length ? s.text : s.why_now, 88),
+      subtitle: (s.text.length > firstSentence(s.text).length ? s.text : s.why_now)
+        .replace(/\s+/g, " ")
+        .trim(),
       whyNow: s.why_now,
       sourceLine: [
         s.judged ? "AI reviewed" : "Search match",

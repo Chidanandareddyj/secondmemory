@@ -59,7 +59,7 @@ pub fn capture_foreground_png(hwnd: isize) -> Option<Vec<u8>> {
 
 #[cfg(windows)]
 fn rgba_from_bgra(buf: &mut [u8]) {
-    for chunk in buf.chunks_exact_mut(4) {
+    for chunk in buf.as_chunks_mut::<4>().0 {
         chunk.swap(0, 2);
     }
 }
