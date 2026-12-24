@@ -19,6 +19,10 @@ enum TrayKind {
     Paused,
 }
 
+/// Screen a newly built panel should open on ("settings"). Cleared by `place_panel`
+/// only once the panel window exists, and read by `on_destroyed` for a deferred reopen.
+static PANEL_OPEN_AS: Mutex<Option<&'static str>> = Mutex::new(None);
+
 pub struct Ui {
     ignored_id: Mutex<Option<String>>,
     shown_id: Mutex<Option<String>>,
@@ -59,9 +63,113 @@ fn visible(app: &AppHandle, label: &str) -> bool {
         .unwrap_or(false)
 }
 
+/// A window is only "hidden" while it exists. Destroyed windows read as not visible.
 fn hide(app: &AppHandle, label: &str) {
     if let Some(w) = app.get_webview_window(label) {
         let _ = w.hide();
+    }
+}
+
+/// Hide, then hand the webview back to the OS. Each Tauri window is its own WebView
+/// renderer process (about 60 MB PSS on Linux WebKitGTK, measured), so a window the
+/// user is not looking at should not keep one alive. The popup is the exception: it
+/// must appear without delay and never take focus, so it stays warm once created.
+fn release(app: &AppHandle, label: &str) {
+    if label == "popup" {
+        hide(app, label);
+        return;
+    }
+    if let Some(w) = app.get_webview_window(label) {
+        let _ = w.hide();
+        // destroy() is queued. Remember the label until the Destroyed event, so a
+        // reopen in between does not reuse the dying window.
+        CLOSING.lock().unwrap().insert(label.to_owned());
+        PENDING.lock().unwrap().remove(label);
+        if w.destroy().is_err() {
+            CLOSING.lock().unwrap().remove(label);
+        }
+    }
+}
+
+/// Labels whose destroy() was requested but whose Destroyed event has not arrived.
+static CLOSING: std::sync::LazyLock<Mutex<std::collections::HashSet<String>>> =
+    std::sync::LazyLock::new(|| Mutex::new(Default::default()));
+/// Reopen requests that arrived while the old window was still closing.
+static PENDING: std::sync::LazyLock<Mutex<std::collections::HashMap<String, Option<PhysicalPosition<f64>>>>> =
+    std::sync::LazyLock::new(|| Mutex::new(Default::default()));
+
+/// Release by label, for window events in lib.rs.
+pub fn release_label(app: &AppHandle, label: &str) {
+    release(app, label);
+}
+
+/// The old window is gone. If it was asked to reopen meanwhile, open it now.
+pub fn on_destroyed(app: &AppHandle, label: &str) {
+    CLOSING.lock().unwrap().remove(label);
+    let pending = PENDING.lock().unwrap().remove(label);
+    let Some(cursor) = pending else { return };
+    match label {
+        "menu" => place_menu(app, cursor.unwrap_or(PhysicalPosition::new(80.0, 80.0))),
+        "welcome" => show_welcome(app),
+        "panel" => {
+            let ui = app.state::<Ui>();
+            let state = app.state::<AppState>();
+            let settings = PANEL_OPEN_AS.lock().unwrap().is_some();
+            open_panel_inner(app, &ui, &state, settings);
+        }
+        _ => {}
+    }
+}
+
+/// True when the label is closing; records the reopen so it happens after Destroyed.
+fn defer_if_closing(label: &str, cursor: Option<PhysicalPosition<f64>>) -> bool {
+    if CLOSING.lock().unwrap().contains(label) {
+        PENDING.lock().unwrap().insert(label.to_owned(), cursor);
+        return true;
+    }
+    false
+}
+
+struct WindowSpec {
+    view: &'static str,
+    width: f64,
+    height: f64,
+    focus: bool,
+}
+
+fn spec(label: &str) -> WindowSpec {
+    match label {
+        "panel" => WindowSpec { view: "panel", width: 424.0, height: 820.0, focus: true },
+        "popup" => WindowSpec { view: "popup", width: 510.0, height: 180.0, focus: false },
+        "welcome" => WindowSpec { view: "welcome", width: 800.0, height: 540.0, focus: true },
+        _ => WindowSpec { view: "menu", width: 228.0, height: 248.0, focus: true },
+    }
+}
+
+/// Returns the window, creating it on first use. `fresh` is true when it was just built.
+fn ensure_window(app: &AppHandle, label: &str) -> Option<(WebviewWindow, bool)> {
+    ensure_window_as(app, label, None)
+}
+
+fn ensure_window_as(
+    app: &AppHandle,
+    label: &str,
+    open_as: Option<&str>,
+) -> Option<(WebviewWindow, bool)> {
+    if defer_if_closing(label, None) {
+        return None;
+    }
+    if let Some(w) = app.get_webview_window(label) {
+        return Some((w, false));
+    }
+    let s = spec(label);
+    let view = open_as.unwrap_or(s.view);
+    match build_window(app, label, view, s.width, s.height, s.focus) {
+        Ok(w) => Some((w, true)),
+        Err(e) => {
+            eprintln!("Could not open the {label} window: {e}");
+            None
+        }
     }
 }
 
@@ -159,7 +267,7 @@ fn suggestion_anchor() -> Option<(i32, i32)> {
 }
 
 fn place_popup(app: &AppHandle) {
-    let Some(win) = app.get_webview_window("popup") else {
+    let Some((win, _)) = ensure_window(app, "popup") else {
         return;
     };
     let scale = win
@@ -185,12 +293,18 @@ fn place_popup(app: &AppHandle) {
     let pos = clamp_to_monitor(app, &win, x, y);
     let _ = win.set_position(pos);
     show_no_activate(&win);
+    let _ = win.emit("shown", ());
 }
 
-fn place_panel(app: &AppHandle) {
-    let Some(win) = app.get_webview_window("panel") else {
-        return;
+/// Returns true when the panel was just created (its page reads the requested screen itself).
+fn place_panel(app: &AppHandle) -> bool {
+    // Read the requested screen without clearing it: if the old panel is still
+    // closing, the reopen is deferred and `on_destroyed` must still see the request.
+    let Some((win, fresh)) = ensure_window_as(app, "panel", *PANEL_OPEN_AS.lock().unwrap()) else {
+        return false;
     };
+    // The window exists now, so the request has been delivered.
+    *PANEL_OPEN_AS.lock().unwrap() = None;
     let scale = win
         .current_monitor()
         .ok()
@@ -211,10 +325,15 @@ fn place_panel(app: &AppHandle) {
     }
     let _ = win.show();
     let _ = win.set_focus();
+    let _ = win.emit("shown", ());
+    fresh
 }
 
 fn place_menu(app: &AppHandle, cursor: PhysicalPosition<f64>) {
-    let Some(win) = app.get_webview_window("menu") else {
+    if defer_if_closing("menu", Some(cursor)) {
+        return;
+    }
+    let Some((win, _)) = ensure_window(app, "menu") else {
         return;
     };
     let size = win.outer_size().unwrap_or(PhysicalSize::new(228, 260));
@@ -224,32 +343,40 @@ fn place_menu(app: &AppHandle, cursor: PhysicalPosition<f64>) {
     let _ = win.set_position(pos);
     let _ = win.show();
     let _ = win.set_focus();
+    let _ = win.emit("shown", ());
 }
 
 fn show_welcome(app: &AppHandle) {
-    hide(app, "panel");
+    release(app, "panel");
     hide(app, "popup");
-    hide(app, "menu");
+    release(app, "menu");
+    let _ = ensure_window(app, "welcome");
     if let Some(win) = app.get_webview_window("welcome") {
         let _ = win.center();
         let _ = win.show();
         let _ = win.set_focus();
+        let _ = win.emit("shown", ());
     }
 }
 
 fn open_panel_inner(app: &AppHandle, ui: &Ui, state: &AppState, settings: bool) {
     hide(app, "popup");
-    hide(app, "menu");
+    release(app, "menu");
     *ui.ignored_id.lock().unwrap() = None;
     *ui.shown_at.lock().unwrap() = None;
     if !state.0.store.consented() {
         show_welcome(app);
         return;
     }
-    place_panel(app);
+    *PANEL_OPEN_AS.lock().unwrap() = settings.then_some("settings");
+    let fresh = place_panel(app);
     if let Some(win) = app.get_webview_window("panel") {
         let msg = if settings { "settings" } else { "panel" };
-        let _ = win.emit("nimbus-open", msg);
+        // A freshly built panel loads the page after this call returns, so an event
+        // sent now would be lost. It reads the request from __NIMBUS_OPEN instead.
+        if !fresh {
+            let _ = win.emit("nimbus-open", msg);
+        }
     }
     apply_tray(
         app,
@@ -318,6 +445,9 @@ pub fn sync(app: &AppHandle) {
 
     if let Some(at) = *ui.shown_at.lock().unwrap() {
         if at.elapsed() >= Duration::from_millis(POPUP_IGNORE_MS) {
+            if let Some(topic) = id.strip_prefix("local:") {
+                let _ = state.0.store.note_local_feedback(topic, "ignored");
+            }
             *ui.ignored_id.lock().unwrap() = Some(id);
             *ui.shown_at.lock().unwrap() = None;
             hide(app, "popup");
@@ -336,7 +466,7 @@ pub fn sync(app: &AppHandle) {
 }
 
 fn build_window(
-    app: &mut tauri::App,
+    app: &AppHandle,
     label: &str,
     view: &str,
     width: f64,
@@ -354,20 +484,40 @@ fn build_window(
         .focused(focus)
         .resizable(false)
         .shadow(false)
-        .initialization_script(format!("window.__NIMBUS_VIEW = '{view}';"))
+        .initialization_script(format!(
+            "window.__NIMBUS_VIEW = '{}';",
+            if view == "settings" { "panel" } else { view }
+        ))
+        .initialization_script(if view == "settings" {
+            "window.__NIMBUS_OPEN = 'settings';"
+        } else {
+            ""
+        })
         .build()
 }
 
+
 pub fn setup(app: &mut tauri::App) -> tauri::Result<()> {
-    build_window(app, "panel", "panel", 424.0, 820.0, true)?;
-    build_window(app, "popup", "popup", 510.0, 180.0, false)?;
-    build_window(app, "welcome", "welcome", 800.0, 540.0, true)?;
-    build_window(app, "menu", "menu", 228.0, 248.0, true)?;
+    // Windows are built on first use and released when hidden (see `release`).
+    // At idle only the tray icon stays; the popup is kept warm after its first card.
 
     let handle = app.handle().clone();
     tauri::async_runtime::spawn(async move {
+        // Previously this ran every 700 ms forever. Now it sleeps until a card is
+        // shown or cleared, and while a popup is on screen it checks every 700 ms
+        // so the 12 s auto-hide and the copied state stay on time.
         loop {
-            tokio::time::sleep(Duration::from_millis(700)).await;
+            let state = handle.state::<AppState>();
+            let popup_up = visible(&handle, "popup");
+            let wait = if popup_up { 700 } else { 5000 };
+            tokio::select! {
+                _ = state.0.ui_wake.notified() => {}
+                _ = tokio::time::sleep(Duration::from_millis(wait)) => {}
+            }
+            // A short settle lets the popup webview finish loading a new card.
+            if !popup_up {
+                tokio::time::sleep(Duration::from_millis(120)).await;
+            }
             sync(&handle);
         }
     });
@@ -404,6 +554,9 @@ pub fn on_tray(app: &AppHandle, event: TrayIconEvent) {
 #[tauri::command]
 pub fn ui_ignore_popup(app: AppHandle, ui: State<Ui>, state: State<AppState>) {
     if let Some(id) = current_id(&state) {
+        if let Some(topic) = id.strip_prefix("local:") {
+            let _ = state.0.store.note_local_feedback(topic, "dismissed");
+        }
         *ui.ignored_id.lock().unwrap() = Some(id);
     }
     *ui.shown_at.lock().unwrap() = None;
@@ -412,7 +565,10 @@ pub fn ui_ignore_popup(app: AppHandle, ui: State<Ui>, state: State<AppState>) {
 }
 
 #[tauri::command]
-pub fn ui_popup_copied(ui: State<Ui>) {
+pub fn ui_popup_copied(ui: State<Ui>, state: State<AppState>) {
+    if let Some(topic) = current_id(&state).as_deref().and_then(|id| id.strip_prefix("local:")) {
+        let _ = state.0.store.note_local_feedback(topic, "copied");
+    }
     *ui.copied_at.lock().unwrap() = Some(Instant::now());
     *ui.ignored_id.lock().unwrap() = None;
 }
@@ -424,7 +580,7 @@ pub fn ui_open_panel(app: AppHandle, ui: State<Ui>, state: State<AppState>) {
 
 #[tauri::command]
 pub fn ui_close_panel(app: AppHandle) {
-    hide(&app, "panel");
+    release(&app, "panel");
 }
 
 #[tauri::command]
@@ -434,17 +590,17 @@ pub fn ui_open_settings(app: AppHandle, ui: State<Ui>, state: State<AppState>) {
 
 #[tauri::command]
 pub fn ui_close_welcome(app: AppHandle) {
-    hide(&app, "welcome");
+    release(&app, "welcome");
 }
 
 #[tauri::command]
 pub fn ui_after_consent(app: AppHandle) {
-    hide(&app, "welcome");
+    release(&app, "welcome");
 }
 
 #[tauri::command]
 pub fn ui_hide_menu(app: AppHandle) {
-    hide(&app, "menu");
+    release(&app, "menu");
 }
 
 #[tauri::command]

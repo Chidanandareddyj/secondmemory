@@ -2,6 +2,7 @@ import { FormEvent, useCallback, useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { nimbus } from "../nimbus";
+import { NimbusLive } from "./NimbusLive";
 import {
   IconBack,
   IconBell,
@@ -776,8 +777,26 @@ export function Panel({
   onDismissError: () => void;
   setError: (e: string) => void;
 }) {
-  const [screen, setScreen] = useState<Screen>("panel");
-  const [tab, setTab] = useState<Tab>("home");
+  const [screen, setScreen] = useState<Screen>(() =>
+    (window as Window & { __NIMBUS_OPEN?: string }).__NIMBUS_OPEN === "settings" ? "settings" : "panel",
+  );
+  // The panel window is destroyed when closed, so remember the tab across opens.
+  const [tab, setTabState] = useState<Tab>(() => {
+    try {
+      const saved = localStorage.getItem("nimbus.panel.tab");
+      return saved === "local" || saved === "snapshots" || saved === "reminders" || saved === "cloud" ? saved : "home";
+    } catch {
+      return "home";
+    }
+  });
+  const setTab = (next: Tab) => {
+    try {
+      localStorage.setItem("nimbus.panel.tab", next);
+    } catch {
+      /* storage unavailable */
+    }
+    setTabState(next);
+  };
   const [headerMenu, setHeaderMenu] = useState(false);
   const [memories, setMemories] = useState<LocalMemory[]>([]);
   const [snapshots, setSnapshots] = useState<StoredSnapshot[]>([]);
@@ -808,7 +827,9 @@ export function Panel({
   useEffect(() => {
     if (screen !== "panel") return;
     loadLibrary();
-    const timer = setInterval(loadLibrary, 15000);
+    const timer = setInterval(() => {
+      if (!document.hidden) void loadLibrary();
+    }, 15000);
     return () => clearInterval(timer);
   }, [screen, loadLibrary]);
 
@@ -822,7 +843,9 @@ export function Panel({
       setSnapshots(list || []);
     };
     load();
-    const timer = setInterval(load, 10000);
+    const timer = setInterval(() => {
+      if (!document.hidden) void load();
+    }, 10000);
     return () => {
       live = false;
       clearInterval(timer);
@@ -833,7 +856,6 @@ export function Panel({
   const paused = !w.capturing;
   const settings = screen === "settings";
 
-  const pose = settings ? nimbus.p6 : paused ? nimbus.p5 : nimbus.p1;
   const title = settings ? (
     <>Your <em>settings</em></>
   ) : paused ? (
@@ -873,7 +895,11 @@ export function Panel({
     <div className="panel-root">
       <div className={`panel ui grid-bg${settings ? " set" : ""}${paused && !settings ? " sleep" : ""}`}>
         <div className="phd">
-          <img className="ch" src={pose} alt="" />
+          <NimbusLive
+            className="ch"
+            pose={settings ? "p6" : paused ? "p5" : "p1"}
+            mood={settings ? "normal" : paused ? "sleepy" : "greet"}
+          />
           {paused && !settings && (
             <>
               <span className="zzz" style={{ left: 150, top: 30, fontSize: 26 }}>z</span>

@@ -4,7 +4,7 @@ mod ocr;
 mod screenshot;
 mod uia;
 
-pub use foreground::foreground_window;
+pub use foreground::{foreground_probe, foreground_window};
 pub use native_inbox::{Inbox, spawn_inbox};
 pub use ocr::ocr_png;
 pub use screenshot::{capture_foreground_png, perceptual_hash_png};

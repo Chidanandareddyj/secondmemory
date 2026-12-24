@@ -38,15 +38,25 @@ pub struct Recall {
     pub ai: bool,
 }
 
+/// One word-match candidate with the signals behind its score.
+#[derive(Debug, Clone)]
+pub(crate) struct LexCandidate {
+    pub score: i32,
+    pub returning: bool,
+    pub pending: bool,
+    pub named: bool,
+    pub recall: Recall,
+}
+
 #[derive(Serialize, Deserialize)]
 pub(crate) struct Evidence {
-    name: String,
-    kind: String,
-    source: Source,
+    pub(crate) name: String,
+    pub(crate) kind: String,
+    pub(crate) source: Source,
     #[serde(default)]
-    insight: Option<String>,
+    pub(crate) insight: Option<String>,
     // Only terms also present on screen. Never present generated claims as observed facts.
-    keywords: Vec<String>,
+    pub(crate) keywords: Vec<String>,
 }
 
 pub(crate) static SECRET: LazyLock<Regex> = LazyLock::new(|| {
@@ -474,10 +484,13 @@ pub(crate) fn topic_id(kind: &str, name: &str) -> String {
 pub(crate) fn record(conn: &Connection, id: &str, entry: Option<&Evidence>) -> Result<()> {
     let topic = entry.map(|e| topic_id(&e.kind, &e.name));
     let payload = entry.map(|e| serde_json::to_string(e).expect("serialize evidence"));
-    conn.execute(
+    let inserted = conn.execute(
         "INSERT OR IGNORE INTO local_evidence(episode_id,topic,payload) VALUES(?1,?2,seal(?3))",
         params![id, topic, payload],
     )?;
+    if inserted > 0 && entry.is_some() {
+        crate::memory_graph::link_episode(conn, id)?;
+    }
     Ok(())
 }
 
@@ -506,11 +519,19 @@ impl Store {
     }
 
     pub fn forget_topic(&self, id: &str) -> Result<()> {
-        self.conn.lock().unwrap().execute(
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        crate::memory_graph::drop_topic(&tx, id)?;
+        tx.execute(
             "UPDATE local_evidence SET topic=NULL,payload=NULL,forgotten=1 WHERE topic=?1",
             [id],
         )?;
-        Ok(())
+        tx.commit()
+    }
+
+    /// Same grouping as `topics`, shared with graph recall.
+    pub(crate) fn topics_for(&self, now: DateTime<Utc>) -> Result<Vec<(Memory, Vec<String>)>> {
+        self.topics(now)
     }
 
     fn topics(&self, now: DateTime<Utc>) -> Result<Vec<(Memory, Vec<String>)>> {
@@ -607,6 +628,27 @@ impl Store {
     }
 
     pub fn recall(&self, activity: &Episode, now: DateTime<Utc>) -> Result<Option<Recall>> {
+        self.recall_scored(activity, now, None)
+    }
+
+    /// Word-match candidates without choosing, cooling down or recording anything.
+    /// Used by the combined ranker and by evaluation.
+    pub(crate) fn lexical_candidates(
+        &self,
+        activity: &Episode,
+        now: DateTime<Utc>,
+    ) -> Result<Vec<LexCandidate>> {
+        let mut out = Vec::new();
+        self.recall_scored(activity, now, Some(&mut out))?;
+        Ok(out)
+    }
+
+    fn recall_scored(
+        &self,
+        activity: &Episode,
+        now: DateTime<Utc>,
+        collect: Option<&mut Vec<LexCandidate>>,
+    ) -> Result<Option<Recall>> {
         if !self.capturing()
             || self.cooling("all", now)
             || denylist_hit(&self.denylist(), &activity.app, activity.url.as_deref())
@@ -650,7 +692,8 @@ impl Store {
             activity.headings.join(" ")
         ));
         let observing = extract(activity).map(|e| topic_id(&e.kind, &e.name));
-        let mut ranks = Vec::new();
+        let mut ranks: Vec<(i32, Recall)> = Vec::new();
+        let mut cands: Vec<LexCandidate> = Vec::new();
         let preferences = self.learning();
         for (memory, keywords) in self.topics(now)? {
             let weight = preferences.get(&memory.kind).copied().unwrap_or_default();
@@ -770,6 +813,17 @@ impl Store {
                 + usize::from(fresh)
                 + usize::from(repeated);
             // A preference can break ties among plausible matches, never create relevance.
+            cands.push(LexCandidate {
+                score: score as i32 + 2 * weight,
+                returning,
+                pending,
+                named,
+                recall: Recall {
+                    memory: memory.clone(),
+                    reason: reason.clone(),
+                    ai: false,
+                },
+            });
             ranks.push((
                 score as i32 + 2 * weight,
                 Recall {
@@ -778,6 +832,10 @@ impl Store {
                     ai: false,
                 },
             ));
+        }
+        if let Some(out) = collect {
+            *out = cands;
+            return Ok(None);
         }
         ranks.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
         if ranks.len() > 1 && ranks[0].0 <= ranks[1].0 + 1 {
@@ -840,6 +898,7 @@ impl Store {
         )?;
         if saved > 0 {
             tx.execute("INSERT OR IGNORE INTO ai_evidence VALUES(?1)", [&ep.id])?;
+            crate::memory_graph::link_episode(&tx, &ep.id)?;
         }
         tx.commit()?;
         Ok(saved > 0)

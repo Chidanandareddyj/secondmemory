@@ -311,12 +311,30 @@ pub async fn remove_graph_source(
     Ok(())
 }
 
+/// Presence check only: does not decrypt the key.
+fn has_supermemory_key(app: &App) -> bool {
+    app.store
+        .get_kv("sm_key")
+        .ok()
+        .flatten()
+        .is_some_and(|k| !k.is_empty())
+}
+
 pub fn spawn_workers(app: Arc<App>) {
     let backfill = app.clone();
     tauri::async_runtime::spawn(async move {
+        // Local excerpt backfill only matters for rows already uploaded to Supermemory.
+        // Without a key there is nothing to do, so check far less often.
+        let mut wait = 8;
         loop {
-            tokio::time::sleep(Duration::from_secs(8)).await;
+            tokio::time::sleep(Duration::from_secs(wait)).await;
+            if !has_supermemory_key(&backfill) {
+                wait = 60;
+                continue;
+            }
+            wait = 8;
             if !backfill.store.capturing() {
+                wait = 60;
                 continue;
             }
             let task = backfill.clone();
@@ -341,6 +359,13 @@ pub fn spawn_workers(app: Arc<App>) {
                 }
                 delay = 5;
                 if !app.store.capturing() || !app.graph_enabled() {
+                    delay = 60;
+                    continue;
+                }
+                // Both cloud workers need a Supermemory key. Without one they only woke
+                // the process every 5 s, so idle without a key they check once a minute.
+                if !has_supermemory_key(&app) {
+                    delay = 60;
                     continue;
                 }
                 tokio::select! {

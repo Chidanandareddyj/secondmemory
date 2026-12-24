@@ -744,6 +744,41 @@ export default function App() {
           </div>
         </section>
 
+        <section className="wrap section" id="whats-new">
+          <span className="lbl sec-lbl">What's new</span>
+          <h2>
+            Lighter in the tray, <em>better</em> at remembering
+          </h2>
+          <div className="steps">
+            <article className="step">
+              <span className="lbl">Always on</span>
+              <h3>Lighter while it waits</h3>
+              <p>
+                My windows are built when you open them and released when you close them (the popup stays ready after its first card), and I check less often when you're away.
+                On a Linux test machine, idle memory fell from about 337 MB to about 54 MB before any window was opened, and settled around 161 MB after a window had been opened and closed.
+              </p>
+            </article>
+            <article className="step">
+              <span className="lbl">Memory</span>
+              <h3>A local memory graph</h3>
+              <p>
+                I link what I keep by app, site or repository, shared terms and what followed what, all on your device and with no model.
+                So I can bring back a related memory even when it shares no words with your screen.
+              </p>
+            </article>
+            <article className="step">
+              <span className="lbl">Recommendations</span>
+              <h3>One note, picked with care</h3>
+              <p>
+                I weigh the match, how recent it is, unfinished work, coming back to a task, and what you copied or dismissed.
+                Finished tasks and memories you keep dismissing stay quiet. And when you open a related app, window or page,
+                I can bring up a heads-up before you start typing.
+              </p>
+            </article>
+          </div>
+          <p className="sec-lede">And in the app, I'm now the same painted Nimbus you see here.</p>
+        </section>
+
         <section className="wrap section" id="panel">
           <span className="companion-perch perch-panel" data-anchor data-pose="p1" aria-hidden="true" />
           <span className="lbl sec-lbl">Inside the panel</span>

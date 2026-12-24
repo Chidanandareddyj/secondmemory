@@ -43,6 +43,13 @@ pub struct App {
     pub now_title: Mutex<String>,
     pub last_capture_at: Mutex<String>,
     pub capture_note: Mutex<String>,
+    /// Last time retained history was scanned for local memories.
+    last_index_at: Mutex<Option<std::time::Instant>>,
+    /// Wakes the window manager when a card appears or disappears.
+    pub ui_wake: tokio::sync::Notify,
+    /// Context (app, title, URL) that already got a proactive heads-up from its
+    /// first observation, so the stable-screen pass does not repeat the lookup.
+    heads_up: Mutex<Option<String>>,
 }
 
 fn browser_process(app: &str) -> bool {
@@ -95,7 +102,10 @@ impl App {
             now_app: Mutex::new(String::new()),
             now_title: Mutex::new(String::new()),
             last_capture_at: Mutex::new(String::new()),
+            last_index_at: Mutex::new(None),
+            ui_wake: tokio::sync::Notify::new(),
             capture_note: Mutex::new("waiting for first window".into()),
+            heads_up: Mutex::new(None),
         }
     }
 
@@ -110,6 +120,7 @@ impl App {
         *self.profile_at.lock().unwrap()=None;
         self.last_retrieved.lock().unwrap().clear();
         self.widget.lock().unwrap().suggestion = None;
+        self.ui_wake.notify_one();
         self.widget.lock().unwrap().retrieved_count = 0;
         self.note("", "", if self.store.capturing() {"Waiting for activity"} else {"Paused"});
         self.refresh_widget();
@@ -126,6 +137,8 @@ impl App {
         let mut w = self.widget.lock().unwrap();
         w.recall = None;
         w.suggestion = None;
+        drop(w);
+        self.ui_wake.notify_one();
     }
 
     pub fn handle_recall(&self, id: &str, forget: bool) -> Result<(), String> {
@@ -133,12 +146,15 @@ impl App {
         if forget {
             self.store.forget_topic(id)
         } else {
+            let _ = self.store.note_local_feedback(id, "dismissed");
             self.store.snooze_topic(id, Utc::now(), chrono::Duration::days(1))
         }.map_err(|e| e.to_string())?;
         let mut w = self.widget.lock().unwrap();
         if w.recall.as_ref().is_some_and(|r| r.memory.id == id) {
             w.recall = None;
         }
+        drop(w);
+        self.ui_wake.notify_one();
         Ok(())
     }
 
@@ -180,8 +196,21 @@ impl App {
             return None;
         }
         let generation = self.changes.subscribe();
-        if self.store.index_history(12).is_err() {
+        // Indexing retained history is housekeeping, not something every capture needs.
+        // New captures index themselves when saved; this only catches older rows.
+        let due = {
+            let mut last = self.last_index_at.lock().unwrap();
+            let due = last.is_none_or(|t| t.elapsed() >= Duration::from_secs(30));
+            if due {
+                *last = Some(std::time::Instant::now());
+            }
+            due
+        };
+        if due && self.store.index_history(300).is_err() {
             self.report("Could not index local history.");
+        }
+        if due && self.store.graph_backfill(300).is_err() {
+            self.report("Could not update the local memory graph.");
         }
         let denylist = self.store.denylist();
         let frame = self.browser.lock().unwrap().latest.take();
@@ -272,7 +301,11 @@ impl App {
         let scope = crate::episodes::hash_text(&format!("{}|{}|{:?}", obs.app, obs.window_title, obs.url));
         if *self.focus.lock().unwrap() != scope {
             self.leave_context();
-            *self.focus.lock().unwrap() = scope;
+            *self.focus.lock().unwrap() = scope.clone();
+            // Proactive heads-up: a newly opened app, window or page is checked
+            // against memory straight away, from its first observation. It does
+            // not wait for typing, and not for the 1.5 s stability window.
+            self.heads_up_for(&obs, &scope, now);
         }
         if let Some(ep) = b.ingest(obs, now) {
             // The old screen is evidence, not the user's current task.
@@ -281,22 +314,63 @@ impl App {
         b.flush_if_stable(now).and_then(|ep| self.persist(ep, true))
     }
 
+    /// Look up memory for a context the user just opened.
+    fn heads_up_for(&self, obs: &crate::domain::Observation, scope: &str, now: chrono::DateTime<Utc>) {
+        *self.heads_up.lock().unwrap() = None;
+        if obs.window_title.trim().is_empty() && obs.url.is_none() {
+            return;
+        }
+        let ep = Episode {
+            id: format!("context:{}", obs.id),
+            started_at: now.to_rfc3339(),
+            ended_at: now.to_rfc3339(),
+            app: obs.app.clone(),
+            window_title: obs.window_title.clone(),
+            url: obs.url.clone(),
+            domain: obs.domain.clone(),
+            text: obs.visible_text.clone(),
+            headings: obs.headings.clone(),
+            observation_ids: vec![obs.id.clone()],
+            content_hash: obs.content_hash.clone(),
+            summary: None,
+            ingested: false,
+        };
+        if let Some(recall) = self.lookup(&ep, now) {
+            self.widget.lock().unwrap().recall = Some(recall);
+            *self.heads_up.lock().unwrap() = Some(scope.to_owned());
+            self.ui_wake.notify_one();
+        }
+    }
+
+    /// Word matching first, then the local memory graph.
+    fn lookup(&self, ep: &Episode, now: chrono::DateTime<Utc>) -> Option<crate::memory::Recall> {
+        self.store.recommend_local(ep, now).unwrap_or_else(|_| {
+            self.report("Could not read local memories.");
+            None
+        })
+    }
+
     fn persist(&self, ep: Episode, current: bool) -> Option<Episode> {
         if !self.store.capturing() {return None;}
         let legacy = crate::episodes::hash_text(&format!("{}|{}|{}", ep.app, ep.domain.as_deref().unwrap_or_default(), ep.text));
         let duplicate = self.store.episode_exists_hash(&ep.content_hash) || self.store.episode_exists_hash(&legacy);
-        if current {
+        let scope = crate::episodes::hash_text(&format!("{}|{}|{:?}", ep.app, ep.window_title, ep.url));
+        let already = current
+            && self.heads_up.lock().unwrap().as_deref() == Some(scope.as_str())
+            && self.widget.lock().unwrap().recall.is_some();
+        if current && already {
+            // The heads-up card for this context is still showing; keep it.
+        } else if current {
             let unchanged = self.last_episode.lock().unwrap().as_ref()
                 .is_some_and(|last| last.content_hash == ep.content_hash);
             if unchanged { return None; }
             // Look up prior evidence before indexing this screen to prevent self-matches.
-            let recall = self.store.recall(&ep, Utc::now()).unwrap_or_else(|_| {
-                self.report("Could not read local memories.");
-                None
-            });
+            let recall = self.lookup(&ep, Utc::now());
             let mut w = self.widget.lock().unwrap();
             w.suggestion = None;
             w.recall = recall;
+            drop(w);
+            self.ui_wake.notify_one();
         }
         if !duplicate && self.store.insert_episode(&ep).is_err() {
             self.report("Could not encrypt or save captured activity.");
@@ -757,6 +831,7 @@ impl App {
             .store
             .snooze_topic("all", now, chrono::Duration::minutes(5));
         self.widget.lock().unwrap().suggestion = Some(vis);
+        self.ui_wake.notify_one();
     }
 
     fn show_retrieved(&self, id: &str, memory: &crate::domain::RetrievedMemory, recent: &[String]) {
@@ -816,6 +891,7 @@ impl App {
         // A hybrid search result can be a chunk or fact. Hiding a result never
         // authorizes removal of its entire parent document or related facts.
         self.widget.lock().unwrap().suggestion = None;
+        self.ui_wake.notify_one();
         self.refresh_widget();
     }
 
@@ -901,17 +977,61 @@ pub async fn background_loop(app: Arc<App>) {
             }
         }
     });
-    let mut ticks=0u64;
+    // Adaptive capture. Every 1.2 s the loop asks two cheap questions: which window
+    // is in front, and how long since the last keyboard or mouse input. A full
+    // capture (UI Automation walk, sometimes a screenshot and OCR) only runs when
+    // the foreground window changed, the browser companion delivered a new page,
+    // or the refresh interval for the current activity level has passed:
+    //   active (input in the last 30 s)      every 1.2 s, as before
+    //   quiet  (no input for 30 s to 5 min)  every 4.8 s
+    //   away   (no input for over 5 min)     every 14.4 s
+    // Reminders are checked about every 24 s regardless.
+    const TICK: Duration = Duration::from_millis(1200);
+    let mut last_hwnd: Option<isize> = None;
+    let mut last_seq = app.browser.lock().unwrap().seq;
+    let mut since_capture = Duration::ZERO;
+    let mut since_reminder = Duration::ZERO;
     loop {
-        ticks+=1;
+        tokio::time::sleep(TICK).await;
+        since_capture += TICK;
+        since_reminder += TICK;
         if app.store.capturing() {
-            let capture=app.clone();
-            if tokio::task::spawn_blocking(move || capture.capture_tick()).await.is_err() {
-                app.report("Window capture failed.");
+            let probe = crate::sources::foreground_probe();
+            let hwnd = probe.map(|p| p.0);
+            // No probe result means no interactive desktop (locked screen, UAC
+            // prompt) or a platform without one. Treat that as away, not active.
+            let idle_ms = probe.map(|p| p.1).unwrap_or(u64::MAX);
+            let switched = hwnd != last_hwnd;
+            let refresh_every = if idle_ms >= 5 * 60 * 1000 {
+                Duration::from_millis(14_400)
+            } else if idle_ms >= 30 * 1000 {
+                Duration::from_millis(4800)
+            } else {
+                TICK
+            };
+            // Only a newly arrived frame forces a capture. A frame left behind by a
+            // capture that returned early must not keep capture running every tick.
+            let seq = app.browser.lock().unwrap().seq;
+            let browser_frame = seq != last_seq;
+            last_seq = seq;
+            if switched || browser_frame || since_capture >= refresh_every {
+                last_hwnd = hwnd;
+                since_capture = Duration::ZERO;
+                let capture = app.clone();
+                if tokio::task::spawn_blocking(move || capture.capture_tick())
+                    .await
+                    .is_err()
+                {
+                    app.report("Window capture failed.");
+                }
             }
+        } else {
+            last_hwnd = None;
         }
-        if ticks.is_multiple_of(20) { app.fire_due_reminders(); }
-        tokio::time::sleep(Duration::from_millis(1200)).await;
+        if since_reminder >= Duration::from_secs(24) {
+            since_reminder = Duration::ZERO;
+            app.fire_due_reminders();
+        }
     }
 }
 
@@ -968,7 +1088,8 @@ mod tests {
         let app = super::App::open(dir.path().into());
         let compose = frame("New message - Gmail", "Cold email to stores about supply shortages and inventory", "https://mail.example/");
         app.observe_at(compose.clone(),app.changes.subscribe(),start+Duration::minutes(2));
-        assert!(app.widget.lock().unwrap().recall.is_none());
+        // A newly opened page is checked straight away (proactive heads-up).
+        assert!(app.widget.lock().unwrap().recall.is_some());
         app.observe_at(compose.clone(),app.changes.subscribe(),start+Duration::seconds(123));
         let hit = app.widget.lock().unwrap().recall.clone().unwrap();
         assert_eq!(hit.memory.name,"beacon");
@@ -1187,5 +1308,44 @@ mod tests {
         assert_eq!(body["model"], "mock/chosen-model");
         let prompt = body["messages"][0]["content"].as_str().unwrap();
         assert!(prompt.contains("e1"));
+    }
+
+    #[test]
+    fn opening_a_related_page_pops_a_heads_up_without_typing_or_waiting_for_stability() {
+        use crate::sources::{observation_from_browser, BrowserFrameIn};
+        use chrono::Duration;
+        let dir = tempfile::tempdir().unwrap();
+        let app = super::App::open(dir.path().into());
+        app.store.set_kv("consented","1").unwrap();
+        app.store.set_kv("paused","0").unwrap();
+        let frame = |title: &str, text: &str, url: &str| {
+            observation_from_browser(BrowserFrameIn {
+                title: Some(title.into()), url: Some(url.into()),
+                visible_text: Some(text.into()), ..Default::default()
+            }, &[]).unwrap()
+        };
+        let now = chrono::Utc::now();
+        let notes = frame("Project Atlas notes", "Project Atlas helps clinics automate patient intake. Next step: finish the intake form.", "https://wiki.harbor.test/atlas");
+        app.observe_at(notes.clone(), app.changes.subscribe(), now - Duration::days(2));
+        app.observe_at(notes, app.changes.subscribe(), now - Duration::days(2) + Duration::seconds(3));
+        assert_eq!(app.store.episode_count(), 1);
+        app.leave_context();
+
+        // Opening another page on the same wiki, with no shared words, is enough.
+        let board = frame("Weekly board", "Columns are ready for the standup agenda and the rota.", "https://wiki.harbor.test/board");
+        app.observe_at(board.clone(), app.changes.subscribe(), now);
+        let hit = app.widget.lock().unwrap().recall.clone().expect("heads-up on open");
+        assert_eq!(hit.memory.name, "Atlas");
+
+        // The stable-screen pass keeps the card instead of clearing it.
+        app.observe_at(board.clone(), app.changes.subscribe(), now + Duration::seconds(2));
+        assert!(app.widget.lock().unwrap().recall.is_some());
+
+        // An unrelated site in the same browser does not pop anything.
+        app.handle_recall(&hit.memory.id, false).unwrap();
+        let weather = frame("Weather", "Light rain expected in the afternoon near the coast.", "https://forecast.example/today");
+        app.observe_at(weather.clone(), app.changes.subscribe(), now + Duration::minutes(10));
+        app.observe_at(weather, app.changes.subscribe(), now + Duration::minutes(10) + Duration::seconds(2));
+        assert!(app.widget.lock().unwrap().recall.is_none());
     }
 }

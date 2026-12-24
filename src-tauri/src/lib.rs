@@ -4,6 +4,8 @@ mod corpus;
 mod crypto;
 mod domain;
 mod memory;
+mod memory_graph;
+mod local_rank;
 mod learning;
 mod intelligence;
 mod graph;
@@ -20,7 +22,7 @@ mod ui;
 
 use pipeline::App;
 use std::sync::Arc;
-use tauri::State;
+use tauri::{Manager, State};
 
 pub struct AppState(pub Arc<App>);
 
@@ -189,12 +191,18 @@ pub fn run() {
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();
-                let _ = window.hide();
+                // Alt+F4 or the system close button releases the webview like the
+                // in-app close buttons, instead of leaving a hidden webview alive.
+                ui::release_label(window.app_handle(), window.label());
             }
             if let tauri::WindowEvent::Focused(false) = event {
                 if window.label() == "menu" {
-                    let _ = window.hide();
+                    // The tray menu is only useful while focused; release its webview.
+                    ui::release_label(window.app_handle(), "menu");
                 }
+            }
+            if let tauri::WindowEvent::Destroyed = event {
+                ui::on_destroyed(window.app_handle(), window.label());
             }
         })
         .on_tray_icon_event(ui::on_tray)
@@ -242,10 +250,16 @@ pub fn run() {
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
-        .run(|_app, _event| {
-            // Window close requests are intercepted above and hide to the tray,
-            // so an exit request here is a real quit or an OS session end
-            // (sign-out, shutdown, restart). Never prevent it.
+        .run(|_app, event| {
+            // Windows are destroyed when hidden, so closing the last one makes
+            // Tauri ask to exit with no code. That is not a quit: the tray app
+            // keeps running. A real quit goes through ui_quit (code Some), and an
+            // OS session end arrives as Exit, which is never prevented.
+            if let tauri::RunEvent::ExitRequested { code: None, api, .. } = event {
+                if !ui::QUIT.load(std::sync::atomic::Ordering::SeqCst) {
+                    api.prevent_exit();
+                }
+            }
         });
 }
 

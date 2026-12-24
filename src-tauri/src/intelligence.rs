@@ -108,7 +108,12 @@ pub fn rate_recall(state: State<AppState>, id: String, useful: bool) -> Result<(
     app.store
         .learn_kind(&card.memory.kind, useful)
         .map_err(|e| e.to_string())?;
+    let _ = app
+        .store
+        .note_local_feedback(id.as_str(), if useful { "useful" } else { "wrong" });
     w.recall = None;
+    drop(w);
+    app.ui_wake.notify_one();
     Ok(())
 }
 #[tauri::command]
@@ -318,6 +323,8 @@ async fn tick(app: &App, ep: Episode) -> Result<String, String> {
                     .snooze_topic("all", now, Duration::minutes(5))
                     .map_err(|e| e.to_string())?;
                 w.recall = Some(card);
+                drop(w);
+                app.ui_wake.notify_one();
                 return Ok("Suggested a related memory".into());
             }
         }
@@ -328,7 +335,11 @@ pub async fn run(app: Arc<App>) {
     let mut previous = String::new();
     let mut next = Utc::now();
     loop {
-        tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+        // Optional AI memory is off by default. While it is off, wake every 15 s
+        // instead of every 3 s; enabling it takes effect within that window.
+        // Paused or switched off, it only checks once a minute.
+        let wait = if enabled(&app) && app.store.capturing() { 3 } else { 60 };
+        tokio::time::sleep(std::time::Duration::from_secs(wait)).await;
         let mut changes = app.changes.subscribe();
         if !app.store.capturing() || !enabled(&app) || Utc::now() < next {
             continue;

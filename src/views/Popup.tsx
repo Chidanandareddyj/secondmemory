@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { nimbus } from "../nimbus";
+import { NimbusLive } from "./NimbusLive";
 import { Barcode, IconCheck, IconCopy, IconX } from "../icons";
 import { cardFromWidget, type SuggestionCard, type Widget } from "../types";
 
@@ -54,7 +54,7 @@ export function Popup({ w }: { w: Widget }) {
           </div>
         </div>
       </div>
-      <img className={copied ? "peek happy" : "peek"} src={copied ? nimbus.p4 : nimbus.p3} alt="" />
+      <NimbusLive className="peek-live" pose="p3" mood={copied ? "happy" : "curious"} />
     </div>
   );
 }

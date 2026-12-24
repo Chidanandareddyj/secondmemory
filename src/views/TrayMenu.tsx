@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import { nimbus } from "../nimbus";
+import { NimbusLive } from "./NimbusLive";
 import { IconGear, IconOpen, IconPause, IconPlay, IconQuit } from "../icons";
 import type { Widget } from "../types";
 
@@ -9,7 +9,7 @@ export function TrayMenu({ w }: { w: Widget }) {
     <div className="menu-root">
       <div className="menu ui">
         <div className="mh">
-          <img src={nimbus.p1} alt="" />
+          <NimbusLive className="menu-live" pose="p1" mood={capturing ? "greet" : "sleepy"} shadow={false} />
           <b>Second Memory</b>
           <span>{capturing ? "Capturing" : "Paused"}</span>
         </div>

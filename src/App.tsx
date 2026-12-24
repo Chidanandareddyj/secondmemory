@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { viewFromLocation } from "./nimbus";
 import type { Intelligence, Widget } from "./types";
 import { Panel } from "./views/Panel";
@@ -27,9 +28,24 @@ export default function App() {
     };
     window.addEventListener("unhandledrejection", report);
     refresh();
-    const t = setInterval(refresh, 2500);
+    // Hidden windows (a warm popup with no card, a closed panel) do not poll.
+    // Showing a window fires visibilitychange, which refreshes it straight away.
+    const t = setInterval(() => {
+      if (!document.hidden) void refresh();
+    }, 2500);
+    const onVisible = () => {
+      if (!document.hidden) void refresh();
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    // Rust also emits "shown" after every show(), so a warm window refreshes even
+    // if the webview does not fire visibilitychange when it is shown again.
+    let unlisten: Promise<(() => void) | undefined> = listen("shown", () => {
+      void refresh();
+    }).catch(() => undefined);
     return () => {
       clearInterval(t);
+      document.removeEventListener("visibilitychange", onVisible);
+      void unlisten.then((f) => f?.());
       window.removeEventListener("unhandledrejection", report);
     };
   }, [refresh]);
