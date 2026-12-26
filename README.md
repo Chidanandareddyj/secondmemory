@@ -1,86 +1,90 @@
 # Second Memory
 
-Windows tray widget that remembers visible activity on this device and suggests relevant details as you work. Cloud summaries and Supermemory are optional.
+A Windows tray app that remembers visible activity in the apps and pages you use, and shows one short note when something you saw earlier could help with what you are doing now.
 
-## Everyday recall
+**It needs two keys to show notes:** one for an AI model and one for [Supermemory](https://supermemory.ai). Without them it only saves activity on this device. There is no installer yet, so you build it from source.
 
-Open **Try a recommendation** to run the local matcher against two fictional memories. Compare **Cold email** with **Picnic** to see how the same compose window leads to different results. Try **Birthday** or edit the title and visible text. Dismissing a preview simulates checking that screen six hours later. The preview uses an isolated in-memory database and works while paused. It does not call OpenRouter or Supermemory.
+## How it works
 
-## Supermemory v5 graph
+1. **Capture.** After you consent, the app reads visible text in the foreground app or browser page, using local OCR when a page exposes too little text. Unidentified, private, protected and excluded pages are skipped.
+2. **Extract.** Related activity is grouped and cleaned of repeated text and recognized secrets. Your AI model turns it into a summary, facts and tasks. Each fact and task must quote the captured text.
+3. **Store.** The structured memories go to a Supermemory collection created for this app.
+4. **Recall.** When the screen settles, the app searches that collection with a processed description of your activity. Your model decides whether one result is worth showing. Weak or repeated matches stay silent.
 
-**Supermemory graph** reports accepted uploads, pending work, exclusions and retries. With a saved key, capture enabled and graph sync on, a background worker checks retained episodes independently of the model provider. It skips forgotten, expired, denied, sensitive-looking and very short inputs. It sends the title, app, time, domain, sanitized source URL and up to 1,000 characters of a summary or visible excerpt. This includes eligible history when upgrading. A model outage no longer blocks the queue. Older captures and missing model results can receive a labeled local excerpt. Secret detection is heuristic. Pause or exclude sensitive apps before opening them.
+Tasks come only from requests and commitments in visible email and messages. The app does not connect to your accounts. Mark a task **Done**, **Snooze** it, or say it is **Not mine**. Dismissing its note leaves it open.
 
-The existing container tag becomes the v5 namespace. Each eligible capture uses a stable `graph:<episode id>` document in memory mode. Older `episode:` documents remain accessible for hybrid search until retention removes them. Queued legacy payloads are rebuilt from the source. The app checks for an existing document before sending so a retry does not normally append duplicates. Use one instance per profile. Upload receipts mean accepted for processing. Supermemory forms facts, links and profiles asynchronously, so uploaded counts and fact counts differ.
+When a service is unavailable, permitted activity is still saved and waits for processing. Notes and task reminders stop until the service returns. There is no local fallback for recall.
 
-On a stable screen the app searches memories and chunks, using the title and up to 400 activity characters. It requests related facts and source documents. Current, relevant results and profile context can go to the configured recommendation model. A high-scoring retrieval can also appear if that model is unavailable. Local recall can surface immediately. Only one card appears for a given moment. Feedback, source validation, current screen checks and cooldowns limit interruptions.
+## What leaves your computer
 
-**Turn off graph** suspends sync and search. Capture, model settings and retention are separate. **Hide on device** suppresses the individual result. **Remove graph source** is available for a verified uploaded graph document and deletes that source from Supermemory after confirmation. Local snapshots and legacy documents remain. Retention covers both document ID formats. Existing exclusions are not a remote deletion request.
+| Destination | What it receives |
+| --- | --- |
+| Your AI model | Cleaned text from captured activity, processed descriptions of what you are doing, matching memories and tasks |
+| Supermemory | Structured memories (summary, facts, inferred intent, tasks) and search descriptions |
 
-The meter estimates graph ingestion using five times the previous SuperRAG token rate. It is a local guard, not a billing statement. Search and other provider operations are outside this estimate. See the [v5 reference](https://supermemory.ai/docs/llms.txt) for the provider's current behavior.
+- Saving a model key is enough to start sending cleaned text to that model while capture is on. Turning off Supermemory does not stop this. Pause capture to stop it.
+- Screenshots are not sent.
+- Secret detection is heuristic, and OCR can pick up passwords or codes visible on screen. Pause or exclude an app before viewing sensitive content.
+- Free model endpoints may train on submitted text. Paid models can incur charges.
 
-## Local recall
+**Pause** stops capture, AI processing, uploads, notes and task reminders. It cannot retract requests already sent.
 
-After you start capture, the app looks for named projects, decisions, preferences, plans and references. It groups related observations under a topic and keeps the latest detail alongside earlier evidence. Open **Local memories** for the 50 most recent topics. Each card shows the source app, time, title and available web address without query parameters or fragments. **Stored snapshots** shows individual captures.
+## How long data is kept
 
-- Open a project the next day and a recorded next step may appear.
-- Look up a birthday cake and see a relevant preference from an earlier note.
-- Draft an introduction and see a related project description you can copy. The app never sends a message. Browser inputs and editable areas are excluded, so a blank compose screen or text visible only in an editor may give too little context.
+Captured activity is deleted 90 days after it was captured. The app checks at startup and every hour, including while paused.
 
-The widget compares stable activity with retained evidence using English phrases, shared words, repeated observations and recency. It skips weak or ambiguous matches. Local suggestions have a five-minute gap and a four-hour gap for the same topic. **Dismiss** hides that topic for 24 hours. **Forget local memory** removes the grouping for its existing observations. Original snapshots and any remote copies remain. New observations can teach the topic again.
+- The matching Supermemory document is deleted first. If that fails, the local copy stays until a later check succeeds.
+- If no Supermemory key is saved, only the local copy is deleted. Documents already in Supermemory stay there.
+- Extracted tasks stay in the task list after their source expires.
+- History captured before the current memory collection was created is kept. It appears in Archive and is never uploaded into that collection.
 
-Recall runs locally without a key. It indexes retained history in small batches while capture is active. Evidence expires with its source, and current exclusions filter what appears. Configured cloud processing can still send eligible captures under your existing settings. OpenRouter defaults can include paid models when a key is saved without a selected model.
+Excluding an app affects future captures only. **Hide on device** hides a suggestion and leaves its cloud document. **Delete cloud document** removes the source from Supermemory after you confirm.
+
+On Windows, API keys and activity content in `%LOCALAPPDATA%\secondmemory\state.db` are protected with user-scoped DPAPI. This is field-level protection. Timestamps, identifiers, hashes, settings, feedback and cooldown metadata remain readable.
 
 ## Run
 
 1. Install Rust (stable MSVC), Visual Studio C++ Build Tools with a Windows SDK, WebView2 and Node 22.12+.
 2. Run `npm ci` and then `npm run tauri dev`.
-3. Save OpenCode Zen and Supermemory keys during onboarding or in the widget's API keys section. Gemini and OpenRouter are optional. For OpenRouter, save a key, load the model catalog in the Model card, and choose the model to use. Without keys, activity can still accumulate locally for later processing.
-4. Start capture only when ready. To build standalone development executables in `src-tauri/target/debug`, run `npm run tauri build -- --debug --no-bundle`.
+3. Save a Supermemory key and one model key during onboarding or in Settings.
+4. Start capture when ready.
 
-Consent persists across restarts. Pause stops new capture, cancels background AI work and suspends uploads until resume. It cannot retract requests already sent. Scheduled local reminders continue. New denylist entries affect future captures. They do not delete existing records. The widget's Stored snapshots section lists recent captures with app, window title, time, summary or text excerpt, and local/upload status.
+To build standalone development executables in `src-tauri/target/debug`, run `npm run tauri build -- --debug --no-bundle`.
 
-On Windows, API keys and activity content in `%LOCALAPPDATA%\secondmemory\state.db` are protected with user-scoped DPAPI. Opening a legacy database migrates content automatically. This is field-level protection. Timestamps, identifiers, hashes, settings, feedback and cooldown metadata remain readable. OCR can include sensitive information visible on screen. Cloud features send captured text to external services.
+### Model options
 
-## AI memory and learning
+- **OpenAI-compatible model.** Enter the full chat completions URL, model ID and key in Settings. While it is configured, no other model provider is used.
+- **OpenRouter, OpenCode Zen or Gemini.** Save a key. With several keys, the app can fall back from one provider to another. OpenRouter uses its default models, which can be paid, unless you choose one.
 
-Save an OpenRouter key and explicitly choose a model under **Model settings**. Open **AI memory & learning** and use **Test with sample data** to check the model, including while paused. The test sends up to two fictional requests and uses an isolated in-memory database. It records an Atlas project and asks whether that project would help with a cold email.
+### Limits
 
-**Enable AI memory** opts the selected model into additional background requests. Changing to a different model stops this feature unless that model is enabled. The ordinary summary and Supermemory settings remain separate. Pausing stops automatic processing. An in-flight request may already have reached the provider.
+- Recall is limited to 300 model decisions per UTC day.
+- Extraction has no daily limit, so check your provider's own spending controls.
+- Supermemory uploads stop at an estimated 5 USD per month. This is a local estimate, not a billing statement, and does not include searches.
 
-The worker samples the latest stable activity at most once every 45 seconds, with a five-minute delay on errors and a limit of 48 automatic attempts per UTC day. This limit excludes manual tests, regular summaries and Supermemory. Each request includes up to 160 title characters, 2,200 text characters, capture time and up to five matching local memory excerpts with topic names and timestamps. No screenshots are attached. Secret filtering is heuristic. Use the denylist or pause before viewing sensitive content.
+## Browser companion (optional)
 
-One model decision can add or refine a topic and suggest one prior source. The app checks the quote against the captured text, ties the result to that capture, labels AI summaries and rechecks the active screen before showing a suggestion. Generated summaries can still be wrong. Check the displayed source. Grouping is by normalized topic name, so similar names can collide. The worker samples current activity and can miss short visits.
+Chrome and Edge work without the extension. For other recognized browsers, the app captures pages only through the companion.
 
-**Useful** and **Less like this** adjust a local category score from −2 to +2. At −2, that category stops appearing in local and AI memory suggestions. Scores change ranking and AI confidence thresholds. Dismissal is temporary and does not train the preference. **Reset learning** clears scores. Only category counts persist as preferences, independently of capture retention. The model receives no ratings, and the app never trains model weights or rewrites its own code.
-
-## Browser companion
-
-Load `extension/` unpacked in Chrome or Edge. Point `extension/com.secondmemory.host.json` `path` at `secondmemory-native-host.exe` and `allowed_origins` at the unpacked extension ID, then register:
+Load `extension/` unpacked. Point `extension/com.secondmemory.host.json` `path` at `secondmemory-native-host.exe` and `allowed_origins` at the unpacked extension ID, then register:
 
 ```
 reg add "HKCU\Software\Google\Chrome\NativeMessagingHosts\com.secondmemory.host" /ve /t REG_SZ /d "C:\full\path\com.secondmemory.host.json" /f
 reg add "HKCU\Software\Microsoft\Edge\NativeMessagingHosts\com.secondmemory.host" /ve /t REG_SZ /d "C:\full\path\com.secondmemory.host.json" /f
 ```
 
-The native host checks capture status on `127.0.0.1:17331`. Reload the extension and refresh existing tabs after upgrading the host. The companion samples the focused page every two seconds and skips hidden and editable elements. Recognized browsers including Chrome and Edge require the companion for capture so URL exclusions also work when the companion is unavailable. For other browsers or embedded web views, exclude the host executable by name.
+The native host checks capture status on `127.0.0.1:17331`. Reload the extension and refresh existing tabs after upgrading the host. The companion skips hidden and editable elements.
 
 ## Tests
 
-The test runner detects Visual Studio via vswhere or uses an existing developer prompt. Close other Second Memory instances before running the startup test. It uses an isolated temporary profile and leaves capture off.
-
 ```
 src-tauri\run-tests.bat
+npm run build
 npm run test:extension
 npm run test:popup
-npm run tauri build -- --debug --no-bundle
-.\src-tauri\smoke-test.ps1
-.\src-tauri\popup-smoke-test.ps1 -Scenario close
-.\src-tauri\popup-smoke-test.ps1 -Scenario timeout
-.\src-tauri\popup-smoke-test.ps1 -Scenario copy
+node --test tests/recall/scorer.test.mjs tests/recall/contract.test.mjs
 ```
 
-The popup smoke tests use isolated app and Edge profiles, synthetic browser frames, and Python 3 for isolated SQLite checks. They verify full wrapped text, close, timeout and copy auto-hide while the app stays responsive.
+The test runner detects Visual Studio via vswhere or uses an existing developer prompt. See [recall verification](docs/recall-verification.md) for the replay scenarios and the manual Windows checklist. The replays use synthetic screens and do not measure real-world accuracy.
 
-The Rust tests replay synthetic screens across restarts, including changed decisions, email outreach, unrelated activities, completion, dismissal and forgetting. These examples check the rules and do not estimate real-world accuracy.
-
-Free Zen models rotate and may train on prompts. The Zen filter excludes NVIDIA `nemotron-*` ids. OpenRouter pricing and provider policies apply to cloud summaries and recommendations. The Supermemory meter pauses ingestion at the configured limit. Retrieval continues.
+`src-tauri/popup-smoke-test.ps1` still expects the retired local recall and needs updating before use.

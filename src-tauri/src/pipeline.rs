@@ -1780,18 +1780,36 @@ impl App {
         crate::actions::validate_action(&action, ep.as_ref(), &retrieved)
     }
 
-    pub async fn retention_job(&self) {
+    /// Expiry is a promise about stored data, so it also runs while capture is
+    /// paused or Supermemory is turned off. It sends only document IDs.
+    async fn retention_job_at(&self, now: DateTime<Utc>) {
+        if !self.store.consented() {
+            return;
+        }
         let _cloud_write = self.cloud_write_lock.lock().await;
         let cfg = self.store.load_config();
         let collection = self.store.active_collection_id();
-        let sm = self.keys().2.map(|k| SuperMemory::new(&k, &collection));
-        if run_retention(&self.store, sm.as_ref(), cfg.retention_days).await.is_err() {
-            self.report("Could not remove expired activity.");
+        let sm = self.keys().2.filter(|key| !key.is_empty()).map(|key| self.supermemory(&key, &collection));
+        if run_retention(&self.store, sm.as_ref(), cfg.retention_days, now).await.is_err() {
+            self.report("Could not remove all expired activity. Trying again in an hour.");
         }
     }
 }
 
+const RETENTION_EVERY: Duration = Duration::from_secs(60 * 60);
+
+async fn retention_loop(app: Arc<App>) {
+    // The first tick is immediate, so short sessions also remove expired activity.
+    let mut timer = tokio::time::interval(RETENTION_EVERY);
+    timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        timer.tick().await;
+        app.retention_job_at(Utc::now()).await;
+    }
+}
+
 pub async fn background_loop(app: Arc<App>) {
+    tauri::async_runtime::spawn(retention_loop(app.clone()));
     // The local intelligence worker, graph uploader and retrieval-only fallback
     // are retired. One fresh-collection worker owns extraction and recall.
     let background = app.clone();
@@ -3167,5 +3185,79 @@ mod tests {
             now += chrono::Duration::milliseconds(1200);
         }
         assert!(seen);
+    }
+
+    fn expired_app(uploaded: &[&str], local: &[&str]) -> (super::App, tempfile::TempDir) {
+        let (app, d) = plain_app();
+        for id in uploaded.iter().chain(local) {
+            let mut episode = test_episode(id, true);
+            episode.started_at = (chrono::Utc::now() - chrono::Duration::days(91)).to_rfc3339();
+            app.store.insert_episode(&episode).unwrap();
+        }
+        for id in uploaded {
+            app.store.mark_memory_upload_with_indexing(id, &format!("memory:{id}"), "done").unwrap();
+        }
+        let mut fresh = test_episode("fresh", true);
+        fresh.started_at = (chrono::Utc::now() - chrono::Duration::days(89)).to_rfc3339();
+        app.store.insert_episode(&fresh).unwrap();
+        (app, d)
+    }
+    fn kept(app: &super::App, id: &str) -> bool {
+        app.store.active_episode_by_id(id).is_some()
+    }
+
+    #[tokio::test]
+    async fn background_loop_removes_expired_activity_even_while_paused() {
+        let (app, _d) = expired_app(&[], &["old"]);
+        app.store.set_kv("paused", "1").unwrap();
+        let app = Arc::new(app);
+        let worker = tokio::spawn(super::background_loop(app.clone()));
+        for _ in 0..200 {
+            if !kept(&app, "old") {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        worker.abort();
+        assert!(!kept(&app, "old"), "nothing ran the retention job");
+        assert!(kept(&app, "fresh"));
+    }
+
+    #[tokio::test]
+    async fn retention_deletes_the_cloud_copy_before_the_local_one() {
+        let cloud = Loopback::responding(200, r#"{"count":1}"#.into());
+        let (app, _d) = expired_app(&["sent"], &["unsent"]);
+        app.save_key("sm", "synthetic-key").unwrap();
+        *app.replay_supermemory_url.lock().unwrap() = Some(cloud.url.clone());
+        app.retention_job_at(chrono::Utc::now()).await;
+        let requests = cloud.requests();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].method, "DELETE");
+        assert_eq!(requests[0].body, r#"{"ids":["memory:sent"]}"#);
+        assert!(!kept(&app, "sent") && !kept(&app, "unsent") && kept(&app, "fresh"));
+    }
+
+    #[tokio::test]
+    async fn retention_keeps_only_unconfirmed_uploads_when_the_cloud_fails() {
+        let cloud = Loopback::new(500);
+        let (app, _d) = expired_app(&["sent"], &["unsent"]);
+        app.save_key("sm", "synthetic-key").unwrap();
+        *app.replay_supermemory_url.lock().unwrap() = Some(cloud.url.clone());
+        app.retention_job_at(chrono::Utc::now()).await;
+        assert!(kept(&app, "sent"), "the document ID is needed for the retry");
+        assert!(!kept(&app, "unsent") && kept(&app, "fresh"));
+        assert!(app.widget.lock().unwrap().last_error.contains("expired activity"));
+    }
+
+    #[tokio::test]
+    async fn a_document_that_is_already_gone_does_not_block_retention() {
+        let cloud = Loopback::scripted(vec![(200, r#"{"count":0}"#.into()), (404, "{}".into())]);
+        let (app, _d) = expired_app(&["sent"], &[]);
+        app.save_key("sm", "synthetic-key").unwrap();
+        *app.replay_supermemory_url.lock().unwrap() = Some(cloud.url.clone());
+        app.retention_job_at(chrono::Utc::now()).await;
+        assert_eq!(cloud.hits(), 2);
+        assert!(!kept(&app, "sent"));
+        assert!(app.widget.lock().unwrap().last_error.is_empty());
     }
 }

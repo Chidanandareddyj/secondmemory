@@ -226,7 +226,7 @@ function Demo() {
           <div className="demo-empty">
             <img src={p2} alt="" width="150" height="149" />
             <p>
-              This is the same <b>“Try a recommendation”</b> demo that ships with the app, using its sample data.
+              This is a small demo with sample data. The real app asks your AI model to decide.
               <br />
               Pick <b>Cold email</b>, <b>Picnic</b> or <b>Birthday</b> above.
             </p>
@@ -237,7 +237,7 @@ function Demo() {
       <p className="demo-status" role="status" aria-live="polite">
         {status}
       </p>
-      <p className="sample-note">Sample data: Atlas and Maya are fictional memories from the app's built-in demo. Nothing here is captured or sent.</p>
+      <p className="sample-note">Sample data: Atlas and Maya are fictional memories. Nothing here is captured or sent.</p>
     </div>
   );
 }
@@ -246,7 +246,7 @@ const TABS = [
   {
     id: "local",
     label: "Local memories",
-    note: "Grouped from your recent work and everyday activity on this device. Dismiss hides a suggestion for a day.",
+    note: "Grouped from your recent work and everyday activity on this device.",
     rows: [
       { eyebrow: "Project", title: "Atlas", body: "Atlas helps clinics automate patient intake and appointment scheduling.", src: "Sample memory · from the built-in demo" },
       { eyebrow: "Preference", title: "Maya", body: "Maya prefers dark chocolate and almond cake for birthdays.", src: "Sample memory · from the built-in demo" },
@@ -255,24 +255,24 @@ const TABS = [
   {
     id: "snapshots",
     label: "Snapshots",
-    note: "What I saw on your screen, saved as you worked.",
+    note: "What I saw on your screen, saved on this device for 90 days.",
     rows: [
       { eyebrow: "Browser", title: "Compose — Gmail", body: "New message. Cold outreach to clinics about patient intake. Send", src: "Sample snapshot" },
       { eyebrow: "Browser", title: "Birthday shopping for Maya", body: "Bakery menu and gift ideas", src: "Sample snapshot" },
     ],
   },
   {
-    id: "reminders",
-    label: "Reminders",
-    note: "Reminders I saved for you.",
-    rows: [{ eyebrow: "Reminder", title: "Reminders you save will show up here.", body: "Scheduled local reminders continue while capture is paused.", src: "" }],
+    id: "tasks",
+    label: "Tasks",
+    note: "Requests and commitments I found in email and messages on your screen.",
+    rows: [{ eyebrow: "Task", title: "Send the build by Friday", body: "Mark it done, snooze it, or say it isn't yours. Task reminders wait while I'm paused.", src: "Sample task" }],
   },
   {
     id: "cloud",
     label: "Cloud",
-    note: "Optional. Nothing here is needed for local recall.",
+    note: "I need both of these to bring a memory back.",
     rows: [
-      { eyebrow: "Cloud", title: "Summaries and Supermemory", body: "With keys you configure, eligible captured text can go to your model providers and Supermemory. Without keys, recall still works locally.", src: "" },
+      { eyebrow: "Cloud", title: "Your model and Supermemory", body: "Your AI model gets cleaned text from your screen. Supermemory gets the memories made from it. Without both keys I only save activity on this device, and no notes appear.", src: "" },
     ],
   },
 ] as const;
@@ -357,7 +357,7 @@ function PanelDemo() {
         </h3>
         <p>
           Left-click the tray icon to see the current note and where it came from, then browse{" "}
-          <b>Local memories</b>, <b>Snapshots</b>, <b>Reminders</b> and the optional <b>Cloud</b> settings.
+          <b>Local memories</b>, <b>Snapshots</b>, <b>Tasks</b> and the <b>Cloud</b> settings.
         </p>
         <p>Right-click for Open, Pause or Resume capture, Settings and Quit.</p>
         <button className="obtn big" onClick={() => { const v = !paused; setPaused(v); window.dispatchEvent(new CustomEvent(v ? "nimbus:sleepy" : "nimbus:wake")); }} aria-pressed={paused}>
@@ -673,7 +673,7 @@ export default function App() {
                 Try the demo
               </a>
             </div>
-            <p className="hero-note">It works on your own device, with no API keys. There's no installer yet, so for now the code lives on GitHub.</p>
+            <p className="hero-note">You'll need your own AI model key and a Supermemory key. There's no installer yet, so for now the code lives on GitHub.</p>
           </div>
           <div className="desktop hero-desktop" aria-label="Illustration: a compose window with a Nimbus suggestion ticket under the text cursor">
             <ComposeWindow title="Compose — Gmail" text="New message. Cold outreach to clinics about patient intake. Send">
@@ -694,8 +694,8 @@ export default function App() {
             A small note, only when it <em>belongs</em>
           </h2>
           <p className="sec-lede">
-            When what you're writing matches something I remember, a note appears. When it doesn't, I stay quiet. Try the
-            three scenes from the app's own demo and see the difference.
+            When what you're writing matches something I remember, a note appears. When it doesn't, I stay quiet. Try
+            these three sample scenes and see the difference.
           </p>
           <Demo />
         </section>
@@ -712,7 +712,7 @@ export default function App() {
               <h3>I pay attention from the tray</h3>
               <p>
                 Once you turn it on, I read the text that's visible in the window you're using, and I keep what's worth
-                remembering: projects, decisions, preferences, plans and references. It stays on your device unless you turn on the optional cloud features.
+                remembering: projects, decisions, preferences, plans and references. The original text stays on your device. Your AI model gets a cleaned copy, and Supermemory gets the memories made from it.
               </p>
               <Tray />
             </article>
@@ -732,12 +732,12 @@ export default function App() {
               <h3>Open the panel for everything behind it</h3>
               <p>
                 The panel shows the current note along with what it came from: your saved memories, snapshots of what was on
-                screen, and reminders. I only hand you the words. What you paste, and where, is always up to you.
+                screen, and tasks. I only hand you the words. What you paste, and where, is always up to you.
               </p>
               <div className="mini-tabs" aria-hidden="true">
                 <span className="on">Local memories</span>
                 <span>Snapshots</span>
-                <span>Reminders</span>
+                <span>Tasks</span>
                 <span>Cloud</span>
               </div>
             </article>
@@ -760,10 +760,10 @@ export default function App() {
             </article>
             <article className="step">
               <span className="lbl">Memory</span>
-              <h3>A local memory graph</h3>
+              <h3>Memories with evidence</h3>
               <p>
-                I link what I keep by app, site or repository, shared terms and what followed what, all on your device and with no model.
-                So I can bring back a related memory even when it shares no words with your screen.
+                Your AI model turns activity into facts and tasks, and each one has to quote what was on your screen.
+                Supermemory searches by meaning, so I can bring back a related memory even when it shares no words with your screen.
               </p>
             </article>
             <article className="step">
@@ -791,14 +791,14 @@ export default function App() {
         <section className="wrap section" id="privacy">
           <span className="lbl sec-lbl">Privacy</span>
           <h2>
-            What I notice <em>stays with you</em>
+            Know what <em>leaves your computer</em>
           </h2>
           <div className="privacy-card">
             <ul className="facts">
-              <li>Remembering happens on your own computer, and your memories stay stored there, with no API keys.</li>
+              <li>The original text I capture stays on your computer and is deleted after 90 days. So are its memories in Supermemory, while your key is saved. Tasks stay in your list.</li>
               <li>On Windows, saved keys and captured content are protected with user-scoped DPAPI.</li>
-              <li>Cloud summaries, model providers and Supermemory are optional. When you configure them, they send eligible captured text to those services.</li>
-              <li>Pause stops me from noticing anything new until you resume.</li>
+              <li>Once you save a model key and start capture, cleaned text from your screen goes to that model. With a Supermemory key, the memories made from it go to Supermemory. Screenshots are never sent.</li>
+              <li>Pause stops capture, AI processing, uploads and reminders until you resume.</li>
               <li>Add an app to the denylist and I skip it from then on.</li>
               <li>You can forget any memory whenever you like, and deleting a graph document asks you to confirm first.</li>
             </ul>
@@ -822,13 +822,13 @@ export default function App() {
           <div className="faq">
             <details>
               <summary>Which operating system does it support?</summary>
-              <p>Windows. Second Memory lives in the Windows tray, and a companion extension for Chrome and Edge helps it read browser pages.</p>
+              <p>Windows. Second Memory lives in the Windows tray. It reads Chrome and Edge pages without an extension.</p>
             </details>
             <details>
               <summary>Do I need API keys?</summary>
               <p>
-                No. Remembering your work and bringing it back happens on your device, with no keys at all. Keys only matter if
-                you choose to turn on the optional cloud features: summaries, model providers and Supermemory.
+                Yes, two: one for an AI model (OpenRouter, OpenCode Zen, Gemini or any OpenAI-compatible service) and one for
+                Supermemory. Without them I can save activity on your device, but I can't bring anything back. Your providers may charge you.
               </p>
             </details>
             <details>
@@ -846,22 +846,22 @@ export default function App() {
             <details>
               <summary>What does pausing do?</summary>
               <p>
-                Pausing stops me from noticing anything new, cancels background AI work and holds uploads until you resume. It can't
-                pull back requests that were already sent. Your scheduled reminders keep going, and everything I've saved stays where it is.
+                Pausing stops me from noticing anything new, cancels background AI work, and holds uploads and reminders until you resume. It can't
+                pull back requests that were already sent. What I've saved stays, but activity older than 90 days is still deleted.
               </p>
             </details>
             <details>
               <summary>How do I stop it from seeing certain apps?</summary>
               <p>
                 Add them to the denylist in Settings. From then on I skip those apps, though anything I already saved from them stays
-                until you forget it.
+                until it is 90 days old.
               </p>
             </details>
             <details>
               <summary>What is the browser companion?</summary>
               <p>
-                An extension for Chrome and Edge that samples the focused page and skips hidden and editable elements, so browser
-                capture and URL exclusions work properly. The README explains how to load it unpacked and register the native host.
+                An optional extension. Chrome and Edge work without it. It passes the text of the focused page to the app and skips
+                hidden and editable elements. The README explains how to load it unpacked and register the native host.
               </p>
             </details>
             <details>
