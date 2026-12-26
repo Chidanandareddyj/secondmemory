@@ -35,16 +35,51 @@ pub fn retention_cutoff(days: i64, now: chrono::DateTime<Utc>) -> String {
     (now - Duration::days(days)).to_rfc3339()
 }
 
-pub async fn run_retention(store: &Store, sm: Option<&SuperMemory>, days: i64) -> Result<usize, String> {
-    let cutoff = retention_cutoff(days, Utc::now());
-    let ids = store.old_episode_ids(&cutoff);
+/// Delete expired activity here and its structured copies in Supermemory.
+///
+/// An episode that was sent keeps its local row until the remote deletion is
+/// confirmed, because that row holds the only record of the remote document ID.
+/// Episodes that were never sent are deleted even when the service is down.
+/// Without a key the remote copies are out of reach, so only local data goes.
+pub async fn run_retention(
+    store: &Store,
+    sm: Option<&SuperMemory>,
+    days: i64,
+    now: chrono::DateTime<Utc>,
+) -> Result<usize, String> {
+    let expired = store.old_episode_ids(&retention_cutoff(days, now));
+    let (sent, mut removable): (Vec<_>, Vec<_>) = expired
+        .into_iter()
+        .partition(|(_, sent)| *sent && sm.is_some());
+    let mut failure = None;
     if let Some(sm) = sm {
-        let custom: Vec<String> = ids.iter().map(|id| format!("memory:{id}")).collect();
-        sm.delete_ids(&custom).await?;
+        let sent: Vec<String> = sent.into_iter().map(|(id, _)| id).collect();
+        for batch in sent.chunks(100) {
+            let documents: Vec<String> = batch.iter().map(|id| format!("memory:{id}")).collect();
+            if sm.delete_ids(&documents).await.is_ok() {
+                removable.extend(batch.iter().map(|id| (id.clone(), true)));
+                continue;
+            }
+            // One document that is already gone can fail a whole batch. Check
+            // each one so it does not block the rest forever.
+            for (id, document) in batch.iter().zip(&documents) {
+                match sm.document_status(document).await {
+                    Ok(None) => removable.push((id.clone(), true)),
+                    Ok(Some(_)) => failure = Some("Expired documents remain in Supermemory".to_owned()),
+                    Err(error) => {
+                        failure = Some(error);
+                        break;
+                    }
+                }
+            }
+            if failure.is_some() {
+                break;
+            }
+        }
     }
-    let n = ids.len();
+    let ids: Vec<String> = removable.into_iter().map(|(id, _)| id).collect();
     store.delete_episodes(&ids).map_err(|e| e.to_string())?;
-    Ok(n)
+    failure.map_or(Ok(ids.len()), Err)
 }
 
 #[cfg(test)]
@@ -91,7 +126,7 @@ mod tests {
         store.insert_episode(&old).unwrap();
         store.insert_episode(&new).unwrap();
         let cutoff = retention_cutoff(90, Utc.with_ymd_and_hms(2026, 9, 10, 0, 0, 0).unwrap());
-        let ids = store.old_episode_ids(&cutoff);
+        let ids: Vec<String> = store.old_episode_ids(&cutoff).into_iter().map(|(id, _)| id).collect();
         assert!(ids.contains(&"old".into()));
         assert!(!ids.contains(&"new".into()));
         store.delete_episodes(&ids).unwrap();

@@ -984,7 +984,7 @@ export function Panel({
               </div>
               {tab === "home" && (
                 <div className="mems">
-                  <div className="note">Recent memories on this device. Your full capture history stays in Archive.</div>
+                  <div className="note">Recent memories on this device. Captured activity stays in Archive for 90 days.</div>
                   {memories.slice(0, 4).map((memory) => (
                     <div className="mem" key={memory.id}>
                       <div className="mt">

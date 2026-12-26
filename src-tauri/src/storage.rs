@@ -1224,13 +1224,18 @@ impl Store {
         Ok(())
     }
 
-    pub fn old_episode_ids(&self, before_iso: &str) -> Vec<String> {
+    /// Expired episodes in the active collection, and whether an upload of each
+    /// was ever attempted. An attempt that looked failed may still have arrived.
+    pub fn old_episode_ids(&self, before_iso: &str) -> Vec<(String, bool)> {
         let collection = self.active_collection_id();
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn
-            .prepare("SELECT id FROM episodes WHERE started_at < ?1 AND collection_id=?2")
+            .prepare(
+                "SELECT id,EXISTS(SELECT 1 FROM memory_uploads u WHERE u.episode_id=episodes.id)
+                 FROM episodes WHERE started_at < ?1 AND collection_id=?2",
+            )
             .unwrap();
-        stmt.query_map(params![before_iso, collection], |r| r.get(0))
+        stmt.query_map(params![before_iso, collection], |r| Ok((r.get(0)?, r.get(1)?)))
             .unwrap()
             .filter_map(|x| x.ok())
             .collect()
