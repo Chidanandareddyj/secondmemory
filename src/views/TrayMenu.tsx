@@ -5,13 +5,14 @@ import type { Widget } from "../types";
 
 export function TrayMenu({ w }: { w: Widget }) {
   const capturing = w.capturing;
+  const offline = w.offline === true;
   return (
     <div className="menu-root">
       <div className="menu ui">
         <div className="mh">
           <NimbusLive className="menu-live" pose="p1" mood={capturing ? "greet" : "sleepy"} shadow={false} />
           <b>Second Memory</b>
-          <span>{capturing ? "Capturing" : "Paused"}</span>
+          <span>{capturing ? offline ? "Offline" : "Capturing" : "Paused"}</span>
         </div>
         <button className="mi hi" onClick={() => invoke("ui_open_panel")}>
           <IconOpen /> Open

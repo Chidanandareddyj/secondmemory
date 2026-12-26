@@ -97,6 +97,10 @@ pub fn heuristic_summary(c: &LabeledCase) -> EpisodeSummary {
         entities: vec![c.app.clone()],
         time_commitments,
         durable_candidates: durable,
+        search_description: None,
+        inferred_intent: None,
+        facts: vec![],
+        tasks: vec![],
     }
 }
 

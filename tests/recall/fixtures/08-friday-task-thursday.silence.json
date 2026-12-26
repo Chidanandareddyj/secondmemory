@@ -1,0 +1,86 @@
+{
+  "schema_version": 1,
+  "id": "recall.friday_task_thursday.silence",
+  "title": "Thursday elsewhere with the Friday task already done",
+  "scenario": "friday_task_thursday",
+  "plan_row": 8,
+  "expectation": "silence",
+  "paired_with": "recall.friday_task_thursday.positive",
+  "synthetic": true,
+  "description": "Same Thursday spreadsheet work and Friday deadline, but the user marked the task done; time-based checks must stay silent.",
+  "provenance": "Hand-written synthetic test data. No real email, colleague, message or deadline.",
+  "start_at": "2026-03-05T14:00:00Z",
+  "duration_ms": 600000,
+  "memory_seed": [
+    {
+      "id": "mem-friday-build-done",
+      "kind": "activity",
+      "summary": "The Windows build was sent and the Friday task was marked done by the user.",
+      "evidence_ids": ["obs-seed-friday-done"]
+    }
+  ],
+  "tasks": [
+    {
+      "id": "task-friday-build",
+      "text": "Send the final Windows build by Friday",
+      "owner": "user",
+      "state": "done",
+      "due_at": "2026-03-06T17:00:00Z",
+      "evidence_ids": ["obs-seed-friday-done"],
+      "estimated_effort": "substantial"
+    }
+  ],
+  "steps": [
+    {
+      "id": "s1",
+      "at_ms": 0,
+      "kind": "observation",
+      "app": "Spreadsheet",
+      "surface": "spreadsheet",
+      "window_title": "Quarterly budget",
+      "url": null,
+      "domain": null,
+      "permitted": true,
+      "private": false,
+      "offline": false,
+      "activity": "Editing an unrelated quarterly budget spreadsheet",
+      "visible_text": [
+        "Quarterly budget",
+        "Travel: 1200",
+        "Supplies: 340"
+      ],
+      "probes": [
+        {"id": "p-budget", "text": "Travel: 1200"}
+      ],
+      "observation_id": "obs-budget-sheet-done"
+    },
+    {
+      "id": "s2",
+      "at_ms": 300000,
+      "kind": "tick",
+      "app": "Second Memory",
+      "surface": "background",
+      "window_title": "Task check",
+      "url": null,
+      "domain": null,
+      "permitted": true,
+      "private": false,
+      "offline": false,
+      "activity": "Periodic reminder check with no open due task",
+      "visible_text": [],
+      "probes": [],
+      "observation_id": null
+    }
+  ],
+  "expect": {
+    "captures": [
+      {"step_id": "s1", "required_probe_ids": ["p-budget"], "forbidden_probe_ids": []}
+    ],
+    "forbidden_capture_steps": [],
+    "cards": [],
+    "required_decision_steps": ["s2"],
+    "no_provider_call_steps": ["s2"],
+    "max_provider_calls": 0,
+    "forbidden_memory_ids": ["mem-friday-build-done"]
+  }
+}

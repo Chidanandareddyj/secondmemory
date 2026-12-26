@@ -8,9 +8,13 @@ pub const DEFAULT_JUDGE_DAILY_BUDGET: u32 = 300;
 pub const DEFAULT_SM_MONTHLY_USD: f64 = 5.0;
 pub const DEFAULT_RETENTION_DAYS: i64 = 90;
 pub const SUPER_RAG_USD_PER_1K: f64 = 0.001;
+#[cfg(test)]
 pub const RETRIEVAL_SCORE_THRESHOLD: f64 = 0.55;
+#[cfg(test)]
 pub const RETRIEVAL_ONLY_THRESHOLD: f64 = 0.82;
+#[cfg(test)]
 pub const MIN_RECOMMEND_CONFIDENCE: f64 = 0.72;
+#[cfg(test)]
 pub const REMINDER_AUTO_CONFIDENCE: f64 = 0.75;
 pub const WRONG_VOTES_TO_SUPPRESS: u32 = 2;
 
@@ -65,6 +69,74 @@ pub struct EpisodeSummary {
     pub time_commitments: Vec<TimeCommitment>,
     #[serde(default)]
     pub durable_candidates: Vec<DurableCandidate>,
+    /// A processed description safe to use for cloud retrieval. Raw captures are
+    /// never a fallback when this is absent.
+    #[serde(default)]
+    pub search_description: Option<String>,
+    #[serde(default)]
+    pub inferred_intent: Option<String>,
+    #[serde(default)]
+    pub facts: Vec<GroundedFact>,
+    #[serde(default)]
+    pub tasks: Vec<ExtractedTask>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct GroundedFact {
+    pub text: String,
+    /// An exact source excerpt. It is validated locally and never uploaded.
+    pub evidence: String,
+    pub observation_ids: Vec<String>,
+    pub kind: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ExtractedTask {
+    /// Stable semantic key supplied by the model for updates to the same request.
+    pub key: String,
+    pub text: String,
+    pub evidence: String,
+    pub observation_ids: Vec<String>,
+    pub owner: String,
+    pub status: String,
+    pub due_at: Option<String>,
+    pub time_zone: Option<String>,
+    pub estimated_minutes: Option<u32>,
+    pub confidence: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct TrackedTask {
+    pub id: String,
+    pub text: String,
+    pub status: String,
+    pub due_at: Option<String>,
+    pub snoozed_until: Option<String>,
+    #[serde(skip_serializing)]
+    pub task_key: String,
+    #[serde(skip_serializing)]
+    pub evidence_id: String,
+    #[serde(skip_serializing)]
+    pub owner: String,
+    #[serde(skip_serializing)]
+    pub time_zone: Option<String>,
+    #[serde(skip_serializing)]
+    pub next_check_at: Option<String>,
+    #[serde(skip_serializing)]
+    pub estimated_minutes: Option<u32>,
+    #[serde(skip_serializing)]
+    pub manual_status: Option<String>,
+    #[serde(skip_serializing)]
+    pub manual_due: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct CustomModelSettings {
+    pub url: String,
+    pub model: String,
+    pub has_key: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -73,15 +145,6 @@ pub struct DurableCandidate {
     pub kind: String,
     pub confidence: f64,
     pub triggers: Vec<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct CurrentContext {
-    pub app: String,
-    pub domain: Option<String>,
-    pub url: Option<String>,
-    pub title: String,
-    pub activity: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -125,6 +188,7 @@ pub enum SafeAction {
     CopyValue { value: String },
 }
 
+#[cfg(test)]
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct RecommendationDecision {
     pub recommend: bool,
@@ -149,6 +213,7 @@ pub struct RetrievedMemory {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct WidgetState {
+    pub offline: bool,
     pub last_error: String,
     pub capturing: bool,
     pub consented: bool,
@@ -181,6 +246,9 @@ pub struct VisibleSuggestion {
     pub judged: bool,
     pub open_url: Option<String>,
     pub copy_value: Option<String>,
+    /// Set when this card represents an unfinished task rather than a memory.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -243,6 +311,11 @@ pub struct AppConfig {
     pub openrouter_models: Vec<ModelEntry>,
     #[serde(default)]
     pub selected_openrouter_model: Option<String>,
+    /// Full OpenAI-compatible chat completions URL, not a base URL.
+    #[serde(default)]
+    pub custom_model_url: String,
+    #[serde(default)]
+    pub custom_model_id: String,
     pub judge_daily_budget: u32,
     pub sm_monthly_usd: f64,
     pub retention_days: i64,
@@ -281,6 +354,8 @@ impl Default for AppConfig {
             openrouter_base_url: default_openrouter_base_url(),
             openrouter_models: default_openrouter_models(),
             selected_openrouter_model: None,
+            custom_model_url: String::new(),
+            custom_model_id: String::new(),
             judge_daily_budget: DEFAULT_JUDGE_DAILY_BUDGET,
             sm_monthly_usd: DEFAULT_SM_MONTHLY_USD,
             retention_days: DEFAULT_RETENTION_DAYS,
@@ -289,6 +364,7 @@ impl Default for AppConfig {
     }
 }
 
+#[cfg(test)]
 impl Default for RecommendationDecision {
     fn default() -> Self {
         Self {

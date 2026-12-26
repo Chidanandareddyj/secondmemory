@@ -19,6 +19,54 @@ pub fn meaningful_frame_change(prev: Option<u64>, next: u64, threshold: u32) -> 
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FrameChange {
+    Same,
+    /// Only digits differ: clocks, counters, "updated 5 seconds ago".
+    Numbers,
+    /// A few words differ on an otherwise unchanged screen.
+    Minor,
+    Major,
+}
+
+fn masked_words(text: &str) -> Vec<String> {
+    text.split(|c: char| !c.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .map(|word| {
+            let mut out = String::new();
+            for c in word.to_lowercase().chars() {
+                if !c.is_numeric() {
+                    out.push(c);
+                } else if !out.ends_with('#') {
+                    out.push('#');
+                }
+            }
+            out
+        })
+        .collect()
+}
+
+pub fn frame_change(prev: &str, next: &str) -> FrameChange {
+    if prev == next {
+        return FrameChange::Same;
+    }
+    let (a, b) = (masked_words(prev), masked_words(next));
+    if a.is_empty() || b.is_empty() {
+        return FrameChange::Major;
+    }
+    if a == b {
+        return FrameChange::Numbers;
+    }
+    let a: std::collections::HashSet<_> = a.into_iter().collect();
+    let b: std::collections::HashSet<_> = b.into_iter().collect();
+    let shared = a.intersection(&b).count();
+    if shared * 10 >= (a.len() + b.len() - shared) * 9 {
+        FrameChange::Minor
+    } else {
+        FrameChange::Major
+    }
+}
+
 /// Average-hash an 8x8 grayscale buffer (64 bits).
 pub fn ahash_16(pixels: &[u8]) -> u64 {
     let n = pixels.len().min(64);
@@ -42,6 +90,8 @@ struct OpenEpisode {
     id: String,
     started_at: DateTime<Utc>,
     last_at: DateTime<Utc>,
+    /// Last change beyond ticking numbers. Stability is measured from here.
+    settled_at: DateTime<Utc>,
     app: String,
     window_title: String,
     url: Option<String>,
@@ -75,17 +125,33 @@ impl EpisodeBuilder {
                 return closed;
             }
             let cur = self.current.as_mut().unwrap();
-            let changed = cur.texts.last().map(|t| t.as_str()) != Some(obs.visible_text.as_str());
-            if changed {
-                cur.texts.push(obs.visible_text);
-                cur.last_at = now;
+            let change = cur
+                .texts
+                .last()
+                .map_or(FrameChange::Major, |last| frame_change(last, &obs.visible_text));
+            match change {
+                // The first observation ID already covers this exact text.
+                FrameChange::Same => {}
+                FrameChange::Numbers => {
+                    // Keep only the latest reading, or a clock would fill the episode.
+                    cur.texts.pop();
+                    cur.observation_ids.pop();
+                    cur.texts.push(obs.visible_text);
+                    cur.observation_ids.push(obs.id);
+                    cur.last_at = now;
+                }
+                FrameChange::Minor | FrameChange::Major => {
+                    cur.texts.push(obs.visible_text);
+                    cur.observation_ids.push(obs.id);
+                    cur.last_at = now;
+                    cur.settled_at = now;
+                }
             }
             for h in obs.headings {
                 if !cur.headings.contains(&h) {
                     cur.headings.push(h);
                 }
             }
-            cur.observation_ids.push(obs.id);
             return None;
         }
         self.start(obs, now);
@@ -97,6 +163,7 @@ impl EpisodeBuilder {
             id: uuid::Uuid::new_v4().to_string(),
             started_at: now,
             last_at: now,
+            settled_at: now,
             app: obs.app,
             window_title: obs.window_title,
             url: obs.url,
@@ -109,7 +176,16 @@ impl EpisodeBuilder {
 
     pub fn flush_if_stable(&mut self, now: DateTime<Utc>) -> Option<Episode> {
         let cur = self.current.as_ref()?;
-        if now.signed_duration_since(cur.last_at).num_milliseconds() >= STABILITY_MS as i64 {
+        if now.signed_duration_since(cur.settled_at).num_milliseconds() >= STABILITY_MS as i64 {
+            return self.close(now);
+        }
+        None
+    }
+
+    /// Close an episode whose text never settles, such as a live feed.
+    pub fn flush_if_open_for(&mut self, now: DateTime<Utc>, limit: chrono::Duration) -> Option<Episode> {
+        let started = self.current.as_ref()?.started_at;
+        if now.signed_duration_since(started) >= limit {
             return self.close(now);
         }
         None
@@ -205,6 +281,16 @@ mod tests {
             .flush_if_stable(t0 + chrono::Duration::seconds(3))
             .expect("same-text polls must still flush");
         assert!(ep.text.contains("hello mail"));
+    }
+
+    #[test]
+    fn frame_changes_separate_numbers_small_edits_and_new_screens() {
+        assert_eq!(frame_change("Updated 9 s ago", "Updated 9 s ago"), FrameChange::Same);
+        assert_eq!(frame_change("Updated 9 s ago", "Updated 10 s ago"), FrameChange::Numbers);
+        let page = (0..30).map(|i| format!("word{}", (b'a' + i % 26) as char)).collect::<Vec<_>>().join(" ");
+        assert_eq!(frame_change(&page, &format!("{page} extra")), FrameChange::Minor);
+        assert_eq!(frame_change("Weekly board agenda", "Weather by the coast"), FrameChange::Major);
+        assert_eq!(frame_change("", "New text"), FrameChange::Major);
     }
 
     #[test]

@@ -24,7 +24,13 @@ async function forward(msg, sender) {
   if (!win.focused) return false;
   if (msg.type === "status") return exchange({});
   if (msg.type === "frame" && msg.payload.url === sender.url) {
-    return (await exchange({...msg.payload, session: msg.session})) === msg.session;
+    // Privacy status must come from the browser API, never page-controlled DOM.
+    if (typeof sender.tab.incognito !== "boolean") return false;
+    return (await exchange({
+      ...msg.payload,
+      private: sender.tab.incognito,
+      session: msg.session
+    })) === msg.session;
   }
   return false;
 }

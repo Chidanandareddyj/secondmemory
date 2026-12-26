@@ -1,0 +1,59 @@
+{
+  "schema_version": 1,
+  "id": "recall.job_application.silence",
+  "title": "Applying for a job with no matching project history",
+  "scenario": "job_application",
+  "plan_row": 1,
+  "expectation": "silence",
+  "paired_with": "recall.job_application.positive",
+  "synthetic": true,
+  "description": "Same job-application moment, but the role asks for Python and Django while stored projects only use Rust, Tauri and React.",
+  "provenance": "Hand-written synthetic test data. No real person, employer, URL or private content.",
+  "start_at": "2026-03-02T09:00:00Z",
+  "duration_ms": 120000,
+  "memory_seed": [
+    {
+      "id": "mem-project-journal",
+      "kind": "activity",
+      "summary": "Built a desktop journal app with Rust, Tauri 2 and React; shipped a Windows tray build.",
+      "evidence_ids": ["obs-seed-project-journal"]
+    }
+  ],
+  "tasks": [],
+  "steps": [
+    {
+      "id": "s1",
+      "at_ms": 0,
+      "kind": "observation",
+      "app": "Chrome",
+      "surface": "chrome",
+      "window_title": "Careers - Python Developer",
+      "url": "https://jobs.example.test/python-developer",
+      "domain": "jobs.example.test",
+      "permitted": true,
+      "private": false,
+      "offline": false,
+      "activity": "Reading a job listing for a Python web role",
+      "visible_text": [
+        "Python Developer",
+        "Requirements: Python, Django, PostgreSQL and Celery.",
+        "Apply with a short project summary."
+      ],
+      "probes": [
+        {"id": "p-req", "text": "Requirements: Python, Django, PostgreSQL and Celery."}
+      ],
+      "observation_id": "obs-job-listing-python"
+    }
+  ],
+  "expect": {
+    "captures": [
+      {"step_id": "s1", "required_probe_ids": ["p-req"], "forbidden_probe_ids": []}
+    ],
+    "forbidden_capture_steps": [],
+    "cards": [],
+    "required_decision_steps": ["s1"],
+    "no_provider_call_steps": [],
+    "max_provider_calls": 2,
+    "forbidden_memory_ids": []
+  }
+}

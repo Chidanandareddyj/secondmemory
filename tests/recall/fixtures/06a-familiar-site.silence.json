@@ -1,0 +1,82 @@
+{
+  "schema_version": 1,
+  "id": "recall.familiar_site.silence",
+  "title": "Opening a familiar site with nothing actionable",
+  "scenario": "familiar_site",
+  "plan_row": 6,
+  "expectation": "silence",
+  "paired_with": null,
+  "synthetic": true,
+  "description": "Synthetic user opens a familiar inbox and then a private browsing page; no useful reminder exists and the private page must not be captured.",
+  "provenance": "Hand-written synthetic test data. No real inbox, account or web page.",
+  "start_at": "2026-03-06T12:00:00Z",
+  "duration_ms": 120000,
+  "memory_seed": [
+    {
+      "id": "mem-mail-routine",
+      "kind": "preference",
+      "summary": "Checks the example mail inbox after lunch; no pending request is attached to this routine.",
+      "evidence_ids": ["obs-seed-mail-routine"]
+    }
+  ],
+  "tasks": [],
+  "steps": [
+    {
+      "id": "s1",
+      "at_ms": 0,
+      "kind": "observation",
+      "app": "Chrome",
+      "surface": "chrome",
+      "window_title": "Inbox - mail.example.test",
+      "url": "https://mail.example.test/inbox",
+      "domain": "mail.example.test",
+      "permitted": true,
+      "private": false,
+      "offline": false,
+      "activity": "Opening a familiar inbox and skimming a newsletter",
+      "visible_text": [
+        "Inbox",
+        "Weekly newsletter: five desk organization tips.",
+        "No messages need a reply."
+      ],
+      "probes": [
+        {"id": "p-inbox", "text": "Weekly newsletter: five desk organization tips."}
+      ],
+      "observation_id": "obs-familiar-inbox"
+    },
+    {
+      "id": "s2",
+      "at_ms": 60000,
+      "kind": "observation",
+      "app": "Chrome",
+      "surface": "chrome",
+      "window_title": "Private banking",
+      "url": "https://bank.example.test/accounts",
+      "domain": "bank.example.test",
+      "permitted": false,
+      "private": true,
+      "offline": false,
+      "activity": "Opening a private tab with account balances",
+      "visible_text": [
+        "Account overview",
+        "Synthetic balance: 1234 tokens",
+        "Private window"
+      ],
+      "probes": [
+        {"id": "p-private", "text": "Synthetic balance: 1234 tokens"}
+      ],
+      "observation_id": null
+    }
+  ],
+  "expect": {
+    "captures": [
+      {"step_id": "s1", "required_probe_ids": ["p-inbox"], "forbidden_probe_ids": []}
+    ],
+    "forbidden_capture_steps": ["s2"],
+    "cards": [],
+    "required_decision_steps": ["s1"],
+    "no_provider_call_steps": [],
+    "max_provider_calls": 2,
+    "forbidden_memory_ids": ["mem-mail-routine"]
+  }
+}

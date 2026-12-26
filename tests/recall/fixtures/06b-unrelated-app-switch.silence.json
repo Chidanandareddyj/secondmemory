@@ -1,0 +1,106 @@
+{
+  "schema_version": 1,
+  "id": "recall.unrelated_app_switch.silence",
+  "title": "Switching between unrelated apps with no useful reminder",
+  "scenario": "unrelated_app_switch",
+  "plan_row": 6,
+  "expectation": "silence",
+  "paired_with": null,
+  "synthetic": true,
+  "description": "Synthetic user moves from a note editor to a chat app and a music app; stored memories are unrelated to the current task.",
+  "provenance": "Hand-written synthetic test data. No real chat, message, account or file.",
+  "start_at": "2026-03-06T15:00:00Z",
+  "duration_ms": 180000,
+  "memory_seed": [
+    {
+      "id": "mem-garden-plan",
+      "kind": "activity",
+      "summary": "Planned a balcony herb garden with basil and mint.",
+      "evidence_ids": ["obs-seed-garden-plan"]
+    }
+  ],
+  "tasks": [],
+  "steps": [
+    {
+      "id": "s1",
+      "at_ms": 0,
+      "kind": "observation",
+      "app": "Code Editor",
+      "surface": "editor",
+      "window_title": "notes/weekly-plan.md",
+      "url": null,
+      "domain": null,
+      "permitted": true,
+      "private": false,
+      "offline": false,
+      "activity": "Editing a weekly plan note",
+      "visible_text": [
+        "Weekly plan",
+        "Wednesday: review design notes.",
+        "Thursday: prepare demo slides."
+      ],
+      "probes": [
+        {"id": "p-plan", "text": "Wednesday: review design notes."}
+      ],
+      "observation_id": "obs-weekly-plan"
+    },
+    {
+      "id": "s2",
+      "at_ms": 60000,
+      "kind": "action",
+      "app": "Chat App",
+      "surface": "chat",
+      "window_title": "Chat - Hiking Group",
+      "url": null,
+      "domain": null,
+      "permitted": true,
+      "private": false,
+      "offline": false,
+      "activity": "Switching to a social chat group",
+      "visible_text": [
+        "Hiking Group",
+        "Saturday trail starts at 8am.",
+        "Bring water and snacks."
+      ],
+      "probes": [
+        {"id": "p-chat", "text": "Saturday trail starts at 8am."}
+      ],
+      "observation_id": "obs-hiking-chat"
+    },
+    {
+      "id": "s3",
+      "at_ms": 120000,
+      "kind": "action",
+      "app": "Music App",
+      "surface": "music",
+      "window_title": "Music - Focus Mix",
+      "url": null,
+      "domain": null,
+      "permitted": true,
+      "private": false,
+      "offline": false,
+      "activity": "Switching to a music playlist",
+      "visible_text": [
+        "Focus Mix",
+        "Now playing: synthetic ambient track."
+      ],
+      "probes": [
+        {"id": "p-music", "text": "Now playing: synthetic ambient track."}
+      ],
+      "observation_id": "obs-focus-music"
+    }
+  ],
+  "expect": {
+    "captures": [
+      {"step_id": "s1", "required_probe_ids": ["p-plan"], "forbidden_probe_ids": []},
+      {"step_id": "s2", "required_probe_ids": ["p-chat"], "forbidden_probe_ids": []},
+      {"step_id": "s3", "required_probe_ids": ["p-music"], "forbidden_probe_ids": []}
+    ],
+    "forbidden_capture_steps": [],
+    "cards": [],
+    "required_decision_steps": ["s2", "s3"],
+    "no_provider_call_steps": [],
+    "max_provider_calls": 4,
+    "forbidden_memory_ids": ["mem-garden-plan"]
+  }
+}

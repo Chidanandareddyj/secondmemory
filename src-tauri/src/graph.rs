@@ -4,14 +4,16 @@ use crate::{
     domain::Episode,
     memory::SECRET,
     pipeline::App,
-    storage::{row_to_episode, Store},
     supermemory::SuperMemory,
     AppState,
 };
+#[cfg(test)]
+use crate::storage::{row_to_episode, Store};
+#[cfg(test)]
 use chrono::Utc;
+#[cfg(test)]
 use rusqlite::{params, Result};
 use serde::Serialize;
-use std::{sync::Arc, time::Duration};
 
 #[derive(Serialize)]
 pub struct GraphStatus {
@@ -37,6 +39,7 @@ pub(crate) fn eligible(ep: &Episode, denied: &[String]) -> bool {
             .is_some_and(|s| SECRET.is_match(&s.summary))
 }
 
+#[cfg(test)]
 fn local_digest(text: &str) -> String {
     let mut sentences: Vec<_> = text
         .split_inclusive(['.', '!', '?', '\n'])
@@ -63,6 +66,7 @@ fn local_digest(text: &str) -> String {
         .collect()
 }
 
+#[cfg(test)]
 impl Store {
     /// Extractive fallback, deliberately labelled and never overwriting a model answer.
     pub(crate) fn summarize_locally(&self, ep: &Episode) -> Result<()> {
@@ -176,63 +180,6 @@ impl App {
         }
     }
 
-    async fn sync_graph(&self) -> Result<u64> {
-        let Some(key) = self.keys().2.filter(|v| !v.is_empty()) else {
-            return Ok(20);
-        };
-        let cfg = self.store.load_config();
-        let sm = SuperMemory::new(&key, &cfg.container_tag);
-        let cutoff = crate::contracts::retention_cutoff(cfg.retention_days, Utc::now());
-        let mut failures = 0;
-        for (ep, forgotten) in self.store.graph_batch()? {
-            if !self.graph_enabled() || !self.store.capturing() {
-                break;
-            }
-            if forgotten || ep.started_at < cutoff || !eligible(&ep, &self.store.denylist()) {
-                self.store.graph_result(&ep, "excluded", None)?;
-                continue;
-            }
-            let payload = SuperMemory::episode_payload(&ep, &cfg.container_tag);
-            let cost = SuperMemory::token_cost(&payload);
-            let month = Utc::now().format("%Y-%m").to_string();
-            if self.store.sm_usage(&month).1 + cost.usd > cfg.sm_monthly_usd {
-                *self.graph_sync.lock().unwrap() =
-                    "Monthly estimate reached. Remaining activity stays local.".into();
-                return Ok(300);
-            }
-            // A reconciliation GET and POST share capacity with searches and profile reads.
-            // Pace the backlog rather than exhausting that capacity in one burst.
-            let started = tokio::time::Instant::now();
-            match sm.add(payload).await {
-                Ok(()) => {
-                    self.store.graph_result(
-                        &ep,
-                        "uploaded",
-                        Some((&month, cost.tokens, cost.usd)),
-                    )?;
-                    *self.graph_sync.lock().unwrap() =
-                        "Synced eligible activity · processing continues in Supermemory".into();
-                }
-                Err(error) => {
-                    failures += 1;
-                    self.store.graph_result(&ep, "failed", None)?;
-                    let code = [
-                        "400", "401", "402", "403", "404", "409", "422", "429", "500", "503",
-                    ]
-                    .into_iter()
-                    .find(|c| error.contains(c))
-                    .unwrap_or("connection or service error");
-                    *self.graph_sync.lock().unwrap() =
-                        format!("Sync failed ({code}). Saved locally for retry.");
-                    if failures >= 3 || matches!(code, "401" | "402" | "403" | "429") {
-                        return Ok(90);
-                    }
-                }
-            }
-            tokio::time::sleep_until(started + Duration::from_millis(3000)).await;
-        }
-        Ok(3)
-    }
 }
 
 #[tauri::command]
@@ -273,118 +220,26 @@ pub async fn remove_graph_source(
                 && s.source_id.as_ref() == Some(&source_id)
         })
         .ok_or("This suggestion has changed.")?;
-    let id = source_id
-        .strip_prefix("graph:")
-        .ok_or("Not a graph document.")?;
-    let uploaded: bool = app
-        .store
-        .conn
-        .lock()
-        .unwrap()
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM graph_sync WHERE episode_id=?1 AND state='uploaded')",
-            [id],
-            |r| r.get(0),
-        )
-        .map_err(|e| e.to_string())?;
-    if !uploaded {
-        return Err("Source is not tracked on this device.".into());
-    }
+    let _cloud_write = app.cloud_write_lock.lock().await;
+    let id = source_id.strip_prefix("memory:").ok_or("Unknown memory source.")?;
+    app.store.active_episode_by_id(id)
+        .filter(|episode| episode.summary.is_some())
+        .ok_or("Source is not tracked in the active collection.")?;
     let key = app.keys().2.ok_or("No Supermemory key.")?;
-    SuperMemory::new(&key, &app.store.load_config().container_tag)
+    let collection = app.store.active_collection_id();
+    SuperMemory::new(&key, &collection)
         .forget_custom_id(&source_id)
         .await?;
     {
-        let mut db = app.store.conn.lock().unwrap();
-        let tx = db.transaction().map_err(|e| e.to_string())?;
-        tx.execute(
-            "UPDATE graph_sync SET state='excluded' WHERE episode_id=?1",
-            [id],
-        )
-        .map_err(|e| e.to_string())?;
-        tx.execute("UPDATE episodes SET ingested=(SELECT legacy FROM graph_sync WHERE episode_id=?1) WHERE id=?1",[id]).map_err(|e|e.to_string())?;
-        tx.commit().map_err(|e| e.to_string())?;
+        let _capture = app.builder.lock().unwrap();
+        app.store
+            .forget_active_memory_source(id)
+            .map_err(|error| error.to_string())?;
     }
     app.feedback("forget", &selected.memory_id);
     *app.profile.lock().unwrap() = None;
     *app.profile_at.lock().unwrap() = None;
     Ok(())
-}
-
-/// Presence check only: does not decrypt the key.
-fn has_supermemory_key(app: &App) -> bool {
-    app.store
-        .get_kv("sm_key")
-        .ok()
-        .flatten()
-        .is_some_and(|k| !k.is_empty())
-}
-
-pub fn spawn_workers(app: Arc<App>) {
-    let backfill = app.clone();
-    tauri::async_runtime::spawn(async move {
-        // Local excerpt backfill only matters for rows already uploaded to Supermemory.
-        // Without a key there is nothing to do, so check far less often.
-        let mut wait = 8;
-        loop {
-            tokio::time::sleep(Duration::from_secs(wait)).await;
-            if !has_supermemory_key(&backfill) {
-                wait = 60;
-                continue;
-            }
-            wait = 8;
-            if !backfill.store.capturing() {
-                wait = 60;
-                continue;
-            }
-            let task = backfill.clone();
-            if !matches!(
-                tokio::task::spawn_blocking(move || task.store.backfill_summaries()).await,
-                Ok(Ok(()))
-            ) {
-                *backfill.graph_sync.lock().unwrap() =
-                    "Local excerpt processing failed. Retrying.".into();
-            }
-        }
-    });
-    for sync in [true, false] {
-        let app = app.clone();
-        tauri::async_runtime::spawn(async move {
-            let mut delay = 1;
-            loop {
-                let mut changes = app.changes.subscribe();
-                tokio::select! {
-                    _=changes.changed()=>{},
-                    _=tokio::time::sleep(Duration::from_secs(delay))=>{}
-                }
-                delay = 5;
-                if !app.store.capturing() || !app.graph_enabled() {
-                    delay = 60;
-                    continue;
-                }
-                // Both cloud workers need a Supermemory key. Without one they only woke
-                // the process every 5 s, so idle without a key they check once a minute.
-                if !has_supermemory_key(&app) {
-                    delay = 60;
-                    continue;
-                }
-                tokio::select! {
-                    biased;
-                    _=changes.changed()=>{},
-                    _=async{
-                        if sync{
-                            delay=app.sync_graph().await.unwrap_or_else(|_|{
-                                *app.graph_sync.lock().unwrap()="Local queue unavailable · retrying".into();
-                                30
-                            });
-                        }else{
-                            app.recommend_for_latest().await;
-                        }
-                    }=>{}
-                }
-            }
-        });
-    }
 }
 
 #[cfg(test)]

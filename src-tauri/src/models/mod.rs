@@ -1,16 +1,14 @@
+mod claims;
 pub mod quota;
 pub mod schema;
 
-use crate::domain::{
-    CurrentContext, Episode, EpisodeSummary, ModelEntry, OpenRouterModel,
-    RecommendationDecision, RetrievedMemory,
-};
+use crate::domain::{Episode, EpisodeSummary, ModelEntry, OpenRouterModel};
+
 #[cfg(test)]
 use crate::domain::THIN_TEXT_CHARS;
 use crate::models::quota::{is_exhausted_body, parse_retry_after, Quota};
-use crate::models::schema::{
-    judge_prompt, parse_episode_summaries, parse_recommendation, repair_prompt, summarizer_prompt,
-};
+use crate::models::schema::{parse_episode_summaries, repair_prompt, summarizer_prompt};
+
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone)]
@@ -41,10 +39,17 @@ impl ModelError {
     }
 }
 
+fn reasoning_model_request_timeout(provider: &str) -> Option<std::time::Duration> {
+    matches!(provider, "openrouter" | "custom")
+        .then(|| std::time::Duration::from_secs(100))
+}
+
 #[derive(Clone)]
 pub struct OpenAiCompat {
     pub name: String,
     pub base_url: String,
+    /// Explicit full endpoint used by custom OpenAI-compatible settings.
+    pub chat_url: Option<String>,
     pub api_key: String,
     pub models: Vec<ModelEntry>,
     pub client: reqwest::Client,
@@ -56,11 +61,17 @@ impl OpenAiCompat {
         Self {
             name: name.into(),
             base_url: base_url.trim_end_matches('/').into(),
+            chat_url: None,
             api_key: api_key.into(),
             models,
             client: reqwest::Client::builder().timeout(std::time::Duration::from_secs(30)).build().expect("HTTP client"),
             headers: vec![],
         }
+    }
+
+    pub fn with_chat_completions_url(mut self, url: &str) -> Self {
+        self.chat_url = Some(url.trim().to_string());
+        self
     }
 
     pub fn with_header(mut self, name: &str, value: &str) -> Self {
@@ -102,6 +113,12 @@ impl OpenAiCompat {
             model: &'a str,
             messages: Vec<Msg<'a>>,
             temperature: f32,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            reasoning: Option<Reasoning>,
+        }
+        #[derive(Serialize)]
+        struct Reasoning {
+            effort: &'static str,
         }
         #[derive(Serialize)]
         struct Msg<'a> {
@@ -118,17 +135,23 @@ impl OpenAiCompat {
                 })
                 .collect(),
             temperature: 0.1,
+            reasoning: (self.name == "openrouter").then_some(Reasoning { effort: "low" }),
         };
-        let url = format!("{}/chat/completions", self.base_url);
+        let url = self
+            .chat_url
+            .clone()
+            .unwrap_or_else(|| format!("{}/chat/completions", self.base_url));
         let mut builder = self
             .client
             .post(url)
             .bearer_auth(&self.api_key)
             .json(&req);
-        // OpenRouter can send HTTP 200 and keepalive spaces while a reasoning
-        // model is still generating. Allow the body to finish before decoding.
-        if self.name == "openrouter" {
-            builder = builder.timeout(std::time::Duration::from_secs(100));
+        // Hosted and custom OpenAI-compatible providers can send HTTP 200 and
+        // keepalive spaces while a reasoning model is still generating. Allow
+        // the body to finish before decoding instead of cutting it off at the
+        // shorter default client timeout.
+        if let Some(timeout) = reasoning_model_request_timeout(&self.name) {
+            builder = builder.timeout(timeout);
         }
         for (name, value) in &self.headers {
             builder = builder.header(name, value);
@@ -345,6 +368,22 @@ fn parse_openrouter_models(text: &str) -> Result<Vec<OpenRouterModel>, String> {
     Ok(out)
 }
 
+/// Judge each episode alone, so one unsupported claim cannot discard the rest.
+/// The caller schedules a retry for every episode missing from the result.
+fn validate_summary_batch(
+    episodes: &[Episode],
+    values: Vec<(String, EpisodeSummary)>,
+) -> Vec<(String, EpisodeSummary)> {
+    values
+        .into_iter()
+        .filter_map(|(id, mut summary)| {
+            let episode = episodes.iter().find(|episode| episode.id == id)?;
+            crate::models::schema::validate_episode_summary(episode, &mut summary).ok()?;
+            Some((id, summary))
+        })
+        .collect()
+}
+
 pub struct ProviderChain {
     pub providers: Vec<OpenAiCompat>,
     pub quotas: Vec<Quota>,
@@ -368,7 +407,6 @@ impl ProviderChain {
     pub async fn complete(
         &mut self,
         messages: Vec<ChatMessage>,
-        role_budget: Option<u32>,
         now: chrono::DateTime<chrono::Utc>,
     ) -> Result<String, ModelError> {
         if self.providers.is_empty() {
@@ -384,7 +422,7 @@ impl ProviderChain {
             retry_after: None,
         };
         for i in 0..self.providers.len() {
-            if !self.quotas[i].allow(now, role_budget) {
+            if !self.quotas[i].allow(now, None) {
                 last = ModelError {
                     status: 429,
                     body: "quota blocked".into(),
@@ -415,21 +453,21 @@ impl ProviderChain {
     pub async fn summarize(
         &mut self,
         episodes: &[Episode],
+        known_tasks: &[crate::domain::TrackedTask],
         now: chrono::DateTime<chrono::Utc>,
     ) -> Result<Vec<(String, EpisodeSummary)>, ModelError> {
-        let prompt = summarizer_prompt(episodes);
+        let prompt = summarizer_prompt(episodes, known_tasks);
         let mut raw = self
             .complete(
                 vec![ChatMessage {
                     role: "user".into(),
                     content: prompt.clone(),
                 }],
-                None,
                 now,
             )
             .await?;
         match parse_episode_summaries(&raw) {
-            Ok(v) => Ok(v),
+            Ok(v) => Ok(validate_summary_batch(episodes, v)),
             Err(err) => {
                 raw = self
                     .complete(
@@ -437,60 +475,20 @@ impl ProviderChain {
                             role: "user".into(),
                             content: repair_prompt(&raw, &err),
                         }],
-                        None,
                         now,
                     )
                     .await?;
-                parse_episode_summaries(&raw).map_err(|e| ModelError {
-                    status: 0,
+                let parsed = parse_episode_summaries(&raw).map_err(|e| ModelError {
+                    // The provider answered, so this is not a connection failure.
+                    status: 422,
                     body: e,
                     retry_after: None,
-                })
+                })?;
+                Ok(validate_summary_batch(episodes, parsed))
             }
         }
     }
 
-    pub async fn judge(
-        &mut self,
-        ctx: &CurrentContext,
-        profile: Option<&str>,
-        candidates: &[RetrievedMemory],
-        few_shot: &[(String, String)],
-        budget: u32,
-        now: chrono::DateTime<chrono::Utc>,
-    ) -> Result<RecommendationDecision, ModelError> {
-        let prompt = judge_prompt(ctx, profile, candidates, few_shot);
-        let mut raw = self
-            .complete(
-                vec![ChatMessage {
-                    role: "user".into(),
-                    content: prompt,
-                }],
-                Some(budget),
-                now,
-            )
-            .await?;
-        match parse_recommendation(&raw) {
-            Ok(v) => Ok(v),
-            Err(err) => {
-                raw = self
-                    .complete(
-                        vec![ChatMessage {
-                            role: "user".into(),
-                            content: repair_prompt(&raw, &err),
-                        }],
-                        Some(budget),
-                        now,
-                    )
-                    .await?;
-                parse_recommendation(&raw).map_err(|e| ModelError {
-                    status: 0,
-                    body: e,
-                    retry_after: None,
-                })
-            }
-        }
-    }
 }
 
 #[cfg(test)]
@@ -517,6 +515,15 @@ mod tests {
         assert!(should_attach_image("hi", true));
         assert!(!should_attach_image("hi", false));
         assert!(!should_attach_image(&"a".repeat(200), true));
+    }
+
+    #[test]
+    fn hosted_and_custom_reasoning_models_share_the_longer_request_timeout() {
+        let expected = Some(std::time::Duration::from_secs(100));
+        assert_eq!(reasoning_model_request_timeout("openrouter"), expected);
+        assert_eq!(reasoning_model_request_timeout("custom"), expected);
+        assert_eq!(reasoning_model_request_timeout("zen"), None);
+        assert_eq!(reasoning_model_request_timeout("gemini"), None);
     }
 
     #[test]
@@ -757,6 +764,7 @@ mod tests {
         assert_eq!(header_value(&cap[0].2, "x-title"), Some("Second Memory"));
         let body: serde_json::Value = serde_json::from_str(&cap[0].3).unwrap();
         assert_eq!(body["model"], "mock/chosen-model");
+        assert_eq!(body["reasoning"]["effort"], "low");
         assert_eq!(body["messages"][0]["role"], "user");
         assert_eq!(body["messages"][0]["content"], "hello");
     }

@@ -46,6 +46,32 @@ pub fn foreground_window() -> Option<(String, String, isize)> {
     None
 }
 
+/// True when the window opts out of screen capture (DRM/protected surfaces) or
+/// is a known secure OS surface. Such windows must be skipped before UIA/OCR.
+#[cfg(windows)]
+pub fn is_window_protected(hwnd: isize) -> bool {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::GetWindowDisplayAffinity;
+    if hwnd == 0 {
+        return true;
+    }
+    let mut affinity = 0u32;
+    unsafe {
+        if GetWindowDisplayAffinity(HWND(hwnd as *mut _), &mut affinity).is_err() {
+            // Fail closed when capture-protection state cannot be determined.
+            return true;
+        }
+    }
+    // WDA_NONE is 0. WDA_MONITOR (1) and WDA_EXCLUDEFROMCAPTURE (17) both
+    // mark the surface as protected from capture.
+    affinity != 0
+}
+
+#[cfg(not(windows))]
+pub fn is_window_protected(_hwnd: isize) -> bool {
+    false
+}
+
 /// Cheap check used between full captures: which window is in front, and has the
 /// user touched the keyboard or mouse recently? Two Win32 calls, no COM, no pixels.
 #[cfg(windows)]

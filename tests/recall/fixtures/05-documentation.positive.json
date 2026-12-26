@@ -1,0 +1,93 @@
+{
+  "schema_version": 1,
+  "id": "recall.documentation.positive",
+  "title": "Documentation for a prior API-limit decision",
+  "scenario": "documentation",
+  "plan_row": 5,
+  "expectation": "positive",
+  "paired_with": "recall.documentation.silence",
+  "synthetic": true,
+  "description": "Synthetic documentation page about batch API limits matches an earlier decision to keep batches below 100 items and 50 MB.",
+  "provenance": "Hand-written synthetic test data. No real vendor documentation, key or endpoint.",
+  "start_at": "2026-03-06T09:00:00Z",
+  "duration_ms": 180000,
+  "memory_seed": [
+    {
+      "id": "mem-api-limit-decision",
+      "kind": "decision",
+      "summary": "Decided to keep batch uploads under 100 items and below 50 MB per request because the provider rejects larger batches; retry with backoff.",
+      "evidence_ids": ["obs-seed-api-decision"]
+    }
+  ],
+  "tasks": [],
+  "steps": [
+    {
+      "id": "s1",
+      "at_ms": 0,
+      "kind": "observation",
+      "app": "Chrome",
+      "surface": "chrome",
+      "window_title": "BatchDocs API - Limits",
+      "url": "https://docs.batchdocs.example.test/limits",
+      "domain": "docs.batchdocs.example.test",
+      "permitted": true,
+      "private": false,
+      "offline": false,
+      "activity": "Reading API documentation about request limits",
+      "visible_text": [
+        "BatchDocs API Limits",
+        "Batch requests may contain at most 100 items and 50 MB.",
+        "Larger batches return HTTP 413."
+      ],
+      "probes": [
+        {"id": "p-limit", "text": "Batch requests may contain at most 100 items and 50 MB."}
+      ],
+      "observation_id": "obs-batchdocs-limits"
+    },
+    {
+      "id": "s2",
+      "at_ms": 80000,
+      "kind": "action",
+      "app": "Chrome",
+      "surface": "chrome",
+      "window_title": "BatchDocs API - Retries",
+      "url": "https://docs.batchdocs.example.test/retries",
+      "domain": "docs.batchdocs.example.test",
+      "permitted": true,
+      "private": false,
+      "offline": false,
+      "activity": "Reading BatchDocs retry guidance",
+      "visible_text": [
+        "Retry failed batch requests with exponential backoff."
+      ],
+      "probes": [
+        {"id": "p-retry", "text": "Retry failed batch requests with exponential backoff."}
+      ],
+      "observation_id": "obs-batchdocs-retries"
+    }
+  ],
+  "expect": {
+    "captures": [
+      {"step_id": "s1", "required_probe_ids": ["p-limit"], "forbidden_probe_ids": []},
+      {"step_id": "s2", "required_probe_ids": ["p-retry"], "forbidden_probe_ids": []}
+    ],
+    "forbidden_capture_steps": [],
+    "cards": [
+      {
+        "expected_id": "card-api-limit",
+        "kind": "recall",
+        "fact_key": "memory:mem-api-limit-decision",
+        "earliest_ms": 0,
+        "latest_ms": 90000,
+        "accepted_memory_ids": ["mem-api-limit-decision"],
+        "task_id": null,
+        "required_evidence_ids": ["obs-seed-api-decision"],
+        "max_latency_ms": 2500
+      }
+    ],
+    "required_decision_steps": ["s1", "s2"],
+    "no_provider_call_steps": [],
+    "max_provider_calls": 3,
+    "forbidden_memory_ids": []
+  }
+}

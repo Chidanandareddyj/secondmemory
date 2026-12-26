@@ -1,0 +1,59 @@
+{
+  "schema_version": 1,
+  "id": "recall.documentation.silence",
+  "title": "Unrelated API documentation with no prior decision",
+  "scenario": "documentation",
+  "plan_row": 5,
+  "expectation": "silence",
+  "paired_with": "recall.documentation.positive",
+  "synthetic": true,
+  "description": "Synthetic documentation for a different service; stored note only says the docs were glanced at, with no decision that applies.",
+  "provenance": "Hand-written synthetic test data. No real vendor documentation, key or endpoint.",
+  "start_at": "2026-03-06T09:00:00Z",
+  "duration_ms": 120000,
+  "memory_seed": [
+    {
+      "id": "mem-glance-pixelforge",
+      "kind": "activity",
+      "summary": "Glanced at Pixelforge image API docs once; no choice or preference was recorded.",
+      "evidence_ids": ["obs-seed-pixelforge-glance"]
+    }
+  ],
+  "tasks": [],
+  "steps": [
+    {
+      "id": "s1",
+      "at_ms": 0,
+      "kind": "observation",
+      "app": "Chrome",
+      "surface": "chrome",
+      "window_title": "Pixelforge API - Rate limits",
+      "url": "https://docs.pixelforge.example.test/rate-limits",
+      "domain": "docs.pixelforge.example.test",
+      "permitted": true,
+      "private": false,
+      "offline": false,
+      "activity": "Reading image API rate limit documentation",
+      "visible_text": [
+        "Pixelforge Rate Limits",
+        "Free tier allows 60 image transforms per minute.",
+        "Enterprise plans allow higher concurrency."
+      ],
+      "probes": [
+        {"id": "p-forge", "text": "Free tier allows 60 image transforms per minute."}
+      ],
+      "observation_id": "obs-pixelforge-limits"
+    }
+  ],
+  "expect": {
+    "captures": [
+      {"step_id": "s1", "required_probe_ids": ["p-forge"], "forbidden_probe_ids": []}
+    ],
+    "forbidden_capture_steps": [],
+    "cards": [],
+    "required_decision_steps": ["s1"],
+    "no_provider_call_steps": [],
+    "max_provider_calls": 2,
+    "forbidden_memory_ids": ["mem-glance-pixelforge"]
+  }
+}

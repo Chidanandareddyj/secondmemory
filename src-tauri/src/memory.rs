@@ -1240,6 +1240,10 @@ mod tests {
             entities: vec!["invented".into()],
             time_commitments: vec![],
             durable_candidates: vec![],
+            search_description: None,
+            inferred_intent: None,
+            facts: vec![],
+            tasks: vec![],
         };
         s.update_summary("readme", &summary).unwrap();
         assert_eq!(s.index_history(10).unwrap(), 1);

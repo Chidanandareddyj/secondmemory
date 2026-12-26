@@ -16,6 +16,9 @@ export type Suggestion = {
   judged: boolean;
   open_url?: string | null;
   copy_value?: string | null;
+  taskId?: string | null;
+  /** Accept the Rust field name during rollout; new payloads should use taskId. */
+  task_id?: string | null;
 };
 
 export type Candidate = {
@@ -51,6 +54,22 @@ export type AppConfig = {
   selected_openrouter_model?: string | null;
 };
 
+export type CustomModelConfig = {
+  url: string;
+  model: string;
+  hasKey: boolean;
+};
+
+export type TaskStatus = "open" | "done" | "not_mine" | "cancelled" | string;
+export type TaskAction = "done" | "snooze" | "not_mine" | "reopen" | "reschedule";
+export type MemoryTask = {
+  id: string;
+  text: string;
+  status: TaskStatus;
+  dueAt: string | null;
+  snoozedUntil: string | null;
+};
+
 export type MemorySource = {
   episode_id: string;
   title: string;
@@ -70,30 +89,9 @@ export type LocalMemory = {
   sources: MemorySource[];
 };
 
-export type GraphStatus = {
-  connected: boolean;
-  enabled: boolean;
-  uploaded: number;
-  pending: number;
-  excluded: number;
-  legacy: number;
-  failed: number;
-  status: string;
-  search_status: string;
-};
-
-export type Intelligence = {
-  enabled: boolean;
-  model: string | null;
-  has_key: boolean;
-  used: number;
-  limit: number;
-  status: string;
-  learning: Record<string, number>;
-  graph: GraphStatus;
-};
-
 export type Widget = {
+  // Retired local recall remains in the wire type so older state can be read,
+  // but it is never turned into a popup or panel recommendation.
   recall?: { memory: LocalMemory; reason: string; ai?: boolean } | null;
   capturing: boolean;
   last_error: string;
@@ -111,19 +109,21 @@ export type Widget = {
   capture_note: string;
   episodes_stored: number;
   retrieved_count: number;
+  /** Backend service connectivity; browser connectivity is also checked in App. */
+  offline?: boolean;
+  /** A privacy-safe processing note supplied by the capture pipeline. */
+  pipeline_note?: string;
+  /** A privacy-safe description of the active collection and filtering state. */
+  privacy_note?: string;
 };
 
-export type CardKind = "local" | "cloud";
-
 export type SuggestionCard = {
-  kind: CardKind;
+  kind: "cloud";
   id: string;
   title: string;
   subtitle: string;
   whyNow?: string;
-  nextStep?: string;
   sourceLine?: string;
-  earlier?: number;
   copyText: string;
   openUrl?: string | null;
   copyValue?: string | null;
@@ -131,8 +131,7 @@ export type SuggestionCard = {
   sourceLabel?: string | null;
   memoryId: string;
   judged?: boolean;
-  ai?: boolean;
-  memory?: LocalMemory;
+  taskId?: string | null;
 };
 
 export const formatWhen = (iso: string) => {
@@ -172,11 +171,6 @@ export const firstSentence = (text: string) => {
   return oneLine(t, 72);
 };
 
-const nextStepFrom = (text: string) => {
-  const m = text.match(/(?:next step|next:)\s*[:.]?\s*(.+)/i);
-  return m ? m[1].trim() : null;
-};
-
 export const copyContext = (memory: LocalMemory) => {
   const [latest, ...history] = memory.sources;
   const purpose =
@@ -187,65 +181,32 @@ export const copyContext = (memory: LocalMemory) => {
 };
 
 export const cardFromWidget = (w: Widget): SuggestionCard | null => {
-  if (w.recall) {
-    const memory = w.recall.memory;
-    const [latest, ...history] = memory.sources;
-    const purpose =
-      memory.kind === "Project" && latest && !latest.overview
-        ? history.find((s) => s.overview)
-        : undefined;
-    const next =
-      (latest && nextStepFrom(latest.detail)) ||
-      memory.sources.map((s) => nextStepFrom(s.detail)).find(Boolean) ||
-      undefined;
-    const earlier = Math.max(0, memory.sources.length - 1);
-    const source = latest || memory.sources[0];
-    return {
-      kind: "local",
-      id: `local:${memory.id}`,
-      title: memory.name,
-      subtitle: (purpose?.detail || latest?.detail || memory.insight || w.recall.reason)
-        .replace(/\s+/g, " ")
-        .trim(),
-      whyNow: w.recall.reason,
-      nextStep: next || undefined,
-      sourceLine: source
-        ? `${source.title || source.app} · ${formatShort(source.at)}`
-        : undefined,
-      earlier,
-      copyText: copyContext(memory),
-      memoryId: memory.id,
-      ai: w.recall.ai,
-      memory,
-    };
-  }
-  if (w.suggestion) {
-    const s = w.suggestion;
-    return {
-      kind: "cloud",
-      id: `cloud:${s.memory_id}`,
-      title: firstSentence(s.text),
-      subtitle: (s.text.length > firstSentence(s.text).length ? s.text : s.why_now)
-        .replace(/\s+/g, " ")
-        .trim(),
-      whyNow: s.why_now,
-      sourceLine: [
-        s.judged ? "AI reviewed" : "Search match",
-        s.source_date ? formatShort(s.source_date) : null,
-        s.source_label || sourceHost(s.open_url) || `Memory ${s.memory_id}`,
-      ]
-        .filter(Boolean)
-        .join(" · "),
-      copyText: s.copy_value || s.text,
-      openUrl: s.open_url,
-      copyValue: s.copy_value,
-      sourceId: s.source_id,
-      sourceLabel: s.source_label,
-      memoryId: s.memory_id,
-      judged: s.judged,
-    };
-  }
-  return null;
+  if (!w.suggestion) return null;
+  const s = w.suggestion;
+  const title = firstSentence(s.text);
+  const taskId = s.taskId ?? s.task_id;
+  return {
+    kind: "cloud",
+    id: taskId ? `task:${taskId}` : `cloud:${s.memory_id}`,
+    title,
+    subtitle: (taskId || s.text.length > title.length ? s.text : s.why_now).replace(/\s+/g, " ").trim(),
+    whyNow: s.why_now,
+    sourceLine: [
+      taskId ? "Task reminder" : s.judged ? "AI reviewed" : "Search match",
+      s.source_date ? formatShort(s.source_date) : null,
+      s.source_label || sourceHost(s.open_url) || `Memory ${s.memory_id}`,
+    ]
+      .filter(Boolean)
+      .join(" · "),
+    copyText: s.copy_value || s.text,
+    openUrl: s.open_url,
+    copyValue: s.copy_value,
+    sourceId: s.source_id,
+    sourceLabel: s.source_label,
+    memoryId: s.memory_id,
+    judged: s.judged,
+    taskId,
+  };
 };
 
 export const kindLabel = (kind: string, observations: number) =>

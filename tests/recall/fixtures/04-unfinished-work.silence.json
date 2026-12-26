@@ -1,0 +1,68 @@
+{
+  "schema_version": 1,
+  "id": "recall.unfinished_work.silence",
+  "title": "Returning to a completed project checklist",
+  "scenario": "unfinished_work",
+  "plan_row": 4,
+  "expectation": "silence",
+  "paired_with": "recall.unfinished_work.positive",
+  "synthetic": true,
+  "description": "Similar return to project notes, but the checklist is marked complete and the task is done; no unfinished context remains.",
+  "provenance": "Hand-written synthetic test data. No real process listing, log or private note.",
+  "start_at": "2026-03-05T11:00:00Z",
+  "duration_ms": 120000,
+  "memory_seed": [
+    {
+      "id": "mem-invoice-export-done",
+      "kind": "activity",
+      "summary": "Finished the invoice export setup; completion was confirmed and no follow-up remains.",
+      "evidence_ids": ["obs-seed-invoice-export-done"]
+    }
+  ],
+  "tasks": [
+    {
+      "id": "task-invoice-export",
+      "text": "Set up the invoice export",
+      "owner": "user",
+      "state": "done",
+      "due_at": null,
+      "evidence_ids": ["obs-seed-invoice-export-done"]
+    }
+  ],
+  "steps": [
+    {
+      "id": "s1",
+      "at_ms": 0,
+      "kind": "observation",
+      "app": "Code Editor",
+      "surface": "editor",
+      "window_title": "notes/invoice-export.md",
+      "url": null,
+      "domain": null,
+      "permitted": true,
+      "private": false,
+      "offline": false,
+      "activity": "Reopening old invoice export notes",
+      "visible_text": [
+        "Invoice export checklist",
+        "All steps checked and verified on Monday.",
+        "Status: complete"
+      ],
+      "probes": [
+        {"id": "p-done", "text": "Status: complete"}
+      ],
+      "observation_id": "obs-invoice-done-open"
+    }
+  ],
+  "expect": {
+    "captures": [
+      {"step_id": "s1", "required_probe_ids": ["p-done"], "forbidden_probe_ids": []}
+    ],
+    "forbidden_capture_steps": [],
+    "cards": [],
+    "required_decision_steps": ["s1"],
+    "no_provider_call_steps": [],
+    "max_provider_calls": 2,
+    "forbidden_memory_ids": ["mem-invoice-export-done"]
+  }
+}

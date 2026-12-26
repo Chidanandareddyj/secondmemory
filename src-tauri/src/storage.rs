@@ -1,5 +1,6 @@
 use crate::domain::{AppConfig, FeedbackEvent, Reminder, StoredSnapshot};
 use rusqlite::{params, Connection, OptionalExtension};
+use sha2::Digest;
 use std::path::Path;
 use std::sync::Mutex;
 
@@ -39,7 +40,10 @@ impl Store {
                 observation_ids TEXT NOT NULL,
                 content_hash TEXT NOT NULL,
                 summary TEXT,
-                ingested INTEGER NOT NULL DEFAULT 0
+                ingested INTEGER NOT NULL DEFAULT 0,
+                collection_id TEXT,
+                processing_attempts INTEGER NOT NULL DEFAULT 0,
+                retry_at INTEGER NOT NULL DEFAULT 0
             );
             CREATE TABLE IF NOT EXISTS graph_sync (
                 episode_id TEXT PRIMARY KEY REFERENCES episodes(id) ON DELETE CASCADE,
@@ -51,7 +55,8 @@ impl Store {
                 id TEXT PRIMARY KEY,
                 payload TEXT NOT NULL,
                 attempts INTEGER NOT NULL DEFAULT 0,
-                last_error TEXT
+                last_error TEXT,
+                collection_id TEXT
             );
             CREATE TABLE IF NOT EXISTS reminders (
                 id TEXT PRIMARY KEY,
@@ -61,7 +66,8 @@ impl Store {
                 created_at TEXT NOT NULL,
                 fired INTEGER NOT NULL DEFAULT 0,
                 undone INTEGER NOT NULL DEFAULT 0,
-                source TEXT NOT NULL
+                source TEXT NOT NULL,
+                collection_id TEXT
             );
             CREATE TABLE IF NOT EXISTS feedback (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -80,7 +86,8 @@ impl Store {
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 text TEXT NOT NULL,
                 memory_id TEXT NOT NULL,
-                at TEXT NOT NULL
+                at TEXT NOT NULL,
+                collection_id TEXT
             );
             CREATE TABLE IF NOT EXISTS quota (
                 provider TEXT PRIMARY KEY,
@@ -130,6 +137,51 @@ impl Store {
             CREATE TABLE IF NOT EXISTS memory_graph_indexed (
                 episode_id TEXT PRIMARY KEY REFERENCES episodes(id) ON DELETE CASCADE
             );
+            CREATE TABLE IF NOT EXISTS tasks (
+                id TEXT PRIMARY KEY,
+                collection_id TEXT NOT NULL,
+                task_key TEXT NOT NULL,
+                text TEXT NOT NULL,
+                status TEXT NOT NULL,
+                evidence_id TEXT NOT NULL,
+                owner TEXT NOT NULL,
+                due_at TEXT,
+                time_zone TEXT,
+                next_check_at TEXT,
+                snoozed_until TEXT,
+                estimated_minutes INTEGER,
+                manual_status TEXT,
+                manual_due INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                UNIQUE(collection_id, task_key)
+            );
+            CREATE INDEX IF NOT EXISTS idx_tasks_due ON tasks(collection_id,status,next_check_at);
+            CREATE TABLE IF NOT EXISTS task_evidence (
+                task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+                evidence_id TEXT NOT NULL,
+                PRIMARY KEY(task_id,evidence_id)
+            );
+            INSERT OR IGNORE INTO task_evidence(task_id,evidence_id)
+                SELECT id,evidence_id FROM tasks;
+            CREATE TABLE IF NOT EXISTS task_corrections (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+                action TEXT NOT NULL,
+                until_iso TEXT,
+                at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS memory_uploads (
+                episode_id TEXT PRIMARY KEY REFERENCES episodes(id) ON DELETE CASCADE,
+                collection_id TEXT NOT NULL,
+                document_id TEXT NOT NULL,
+                upload_state TEXT NOT NULL,
+                indexing_state TEXT NOT NULL,
+                attempts INTEGER NOT NULL DEFAULT 0,
+                retry_at INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE INDEX IF NOT EXISTS idx_memory_uploads_retry
+                ON memory_uploads(collection_id,upload_state,retry_at);
             DROP TRIGGER IF EXISTS refresh_local_summary;
             CREATE TRIGGER refresh_local_summary AFTER UPDATE OF summary ON episodes
             WHEN NOT EXISTS (SELECT 1 FROM ai_evidence WHERE episode_id=NEW.id)
@@ -139,6 +191,31 @@ impl Store {
                 DELETE FROM memory_graph_indexed WHERE episode_id=NEW.id;
             END;
             ",
+        )?;
+        // Additive migrations keep historical rows readable while making the new
+        // collection boundary explicit. Untagged rows are never processed.
+        for (table, column, declaration) in [
+            ("tasks", "revision", "INTEGER NOT NULL DEFAULT 0"),
+            ("task_evidence", "claim", "TEXT"),
+            ("episodes", "collection_id", "TEXT"),
+            ("episodes", "processing_attempts", "INTEGER NOT NULL DEFAULT 0"),
+            ("episodes", "retry_at", "INTEGER NOT NULL DEFAULT 0"),
+            ("ingest_queue", "collection_id", "TEXT"),
+            ("reminders", "collection_id", "TEXT"),
+            ("recent_suggestions", "collection_id", "TEXT"),
+        ] {
+            ensure_column(&conn, table, column, declaration)?;
+        }
+        let active_collection = conn
+            .query_row("SELECT v FROM kv WHERE k='active_collection_id'", [], |r| {
+                r.get::<_, String>(0)
+            })
+            .optional()?
+            .filter(|id| !id.trim().is_empty())
+            .unwrap_or_else(|| format!("secondmemory-{}", uuid::Uuid::new_v4()));
+        conn.execute(
+            "INSERT OR IGNORE INTO kv(k,v) VALUES('active_collection_id',?1)",
+            [&active_collection],
         )?;
         // Encrypt existing content atomically. Keep lookup IDs and timestamps indexable.
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
@@ -175,6 +252,15 @@ impl Store {
             params![k, v],
         )?;
         Ok(())
+    }
+
+    /// Persistent namespace and cutoff for the new capture/recall pipeline.
+    /// Existing rows have a NULL collection ID and remain archival only.
+    pub fn active_collection_id(&self) -> String {
+        self.get_kv("active_collection_id")
+            .ok()
+            .flatten()
+            .unwrap_or_default()
     }
 
     pub fn consented(&self) -> bool {
@@ -243,12 +329,14 @@ impl Store {
     }
 
     pub fn insert_episode(&self, ep: &crate::domain::Episode) -> rusqlite::Result<()> {
+        let collection = self.active_collection_id();
+        #[cfg(test)]
         let evidence = crate::memory::extract(ep);
         let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction()?;
         tx.execute(
-            "INSERT OR REPLACE INTO episodes(id,started_at,ended_at,app,window_title,url,domain,text,headings,observation_ids,content_hash,summary,ingested)
-             VALUES(?1,?2,?3,seal(?4),seal(?5),seal(?6),seal(?7),seal(?8),seal(?9),?10,?11,seal(?12),?13)",
+            "INSERT OR REPLACE INTO episodes(id,started_at,ended_at,app,window_title,url,domain,text,headings,observation_ids,content_hash,summary,ingested,collection_id)
+             VALUES(?1,?2,?3,seal(?4),seal(?5),seal(?6),seal(?7),seal(?8),seal(?9),?10,?11,seal(?12),?13,?14)",
             params![
                 ep.id,
                 ep.started_at,
@@ -263,53 +351,152 @@ impl Store {
                 ep.content_hash,
                 ep.summary.as_ref().map(|s| serde_json::to_string(s).unwrap()),
                 ep.ingested as i64,
+                collection,
             ],
         )?;
+        // Archive tests exercise the retired indexer explicitly. Production capture
+        // never feeds the local graph or its recommendation engine.
+        #[cfg(test)]
         crate::memory::record(&tx, &ep.id, evidence.as_ref())?;
         tx.commit()
     }
 
-    pub fn episode_exists_hash(&self, hash: &str) -> bool {
+    pub fn active_episode_by_hash(&self, hash: &str) -> Option<crate::domain::Episode> {
+        self.lookup_active_episode("content_hash", hash)
+    }
+
+    pub fn active_episode_by_id(&self, id: &str) -> Option<crate::domain::Episode> {
+        self.lookup_active_episode("id", id)
+    }
+
+    fn lookup_active_episode(&self, column: &str, value: &str) -> Option<crate::domain::Episode> {
         self.conn
             .lock()
             .unwrap()
             .query_row(
-                "SELECT 1 FROM episodes WHERE content_hash=?1 LIMIT 1",
-                [hash],
-                |_| Ok(()),
+                &format!("{ACTIVE_EPISODES} AND {column}=?1
+                          ORDER BY summary IS NOT NULL DESC,started_at DESC LIMIT 1"),
+                [value],
+                row_to_episode,
             )
             .optional()
             .ok()
             .flatten()
-            .is_some()
     }
 
-    pub fn pending_unsummarized(&self, limit: usize) -> Vec<crate::domain::Episode> {
+    pub fn active_episode_exists_hash(&self, hash: &str) -> bool {
+        self.conn.lock().unwrap().query_row(
+            "SELECT EXISTS(SELECT 1 FROM episodes WHERE content_hash=?1
+             AND collection_id=(SELECT v FROM kv WHERE k='active_collection_id'))",
+            [hash],
+            |row| row.get(0),
+        ).unwrap_or(false)
+    }
+
+    pub fn forget_active_memory_source(&self, id: &str) -> rusqlite::Result<bool> {
+        let changed = self.conn.lock().unwrap().execute(
+            "INSERT INTO graph_sync(episode_id,state,legacy)
+             SELECT id,'excluded',0 FROM episodes WHERE id=?1
+               AND collection_id=(SELECT v FROM kv WHERE k='active_collection_id')
+             ON CONFLICT(episode_id) DO UPDATE SET state='excluded'",
+            [id],
+        )?;
+        Ok(changed > 0)
+    }
+
+    pub fn pending_task_evidence(&self) -> rusqlite::Result<bool> {
+        Ok(!self.pending_eligible_episodes(1, None)?.is_empty())
+    }
+
+    // Reconnect checks include delayed retries, whereas the worker only takes
+    // rows whose backoff has elapsed. Both apply the same eligibility filter.
+    pub fn pending_eligible_episodes(
+        &self,
+        limit: usize,
+        now: Option<chrono::DateTime<chrono::Utc>>,
+    ) -> rusqlite::Result<Vec<crate::domain::Episode>> {
+        let denied = self.denylist();
         let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(&format!(
+            "{ACTIVE_EPISODES} AND summary IS NULL AND processing_attempts<8
+             AND (?1 IS NULL OR retry_at<=?1) ORDER BY started_at DESC"
+        ))?;
+        let rows = stmt.query_map([now.map(|time| time.timestamp())], row_to_episode)?;
+        rows.filter_map(|row| match row {
+            Ok(episode) if !crate::graph::eligible(&episode, &denied) => None,
+            result => Some(result),
+        })
+        .take(limit)
+        .collect()
+    }
+
+    #[cfg(test)]
+    pub fn pending_unsummarized(&self, limit: usize) -> Vec<crate::domain::Episode> {
+        self.pending_unsummarized_at(limit, chrono::Utc::now())
+    }
+
+    #[cfg(test)]
+    pub fn pending_unsummarized_at(
+        &self,
+        limit: usize,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> Vec<crate::domain::Episode> {
+        let collection = self.active_collection_id();
+        let conn = self.conn.lock().unwrap();
+        let now = now.timestamp();
         let mut stmt = conn
             .prepare(
                 "SELECT id,started_at,ended_at,reveal(app),reveal(window_title),reveal(url),reveal(domain),reveal(text),reveal(headings),observation_ids,content_hash,reveal(summary),ingested
-                 FROM episodes WHERE summary IS NULL AND NOT EXISTS
+                 FROM episodes WHERE summary IS NULL AND collection_id=?2
+                 AND processing_attempts<8 AND retry_at<=?3 AND NOT EXISTS
                 (SELECT 1 FROM graph_sync WHERE episode_id=episodes.id AND state='excluded')
                 AND NOT EXISTS (SELECT 1 FROM local_evidence WHERE episode_id=episodes.id AND forgotten=1)
                 ORDER BY started_at DESC LIMIT ?1",
             )
             .unwrap();
-        stmt.query_map([limit as i64], row_to_episode)
+        stmt.query_map(params![limit as i64, collection, now], row_to_episode)
             .unwrap()
             .filter_map(|x| x.ok())
             .collect()
     }
 
+    pub fn note_processing_failure(&self, ids: &[String], now: chrono::DateTime<chrono::Utc>) {
+        if ids.is_empty() {
+            return;
+        }
+        let conn = self.conn.lock().unwrap();
+        for id in ids {
+            // Retry with a bounded exponential backoff. Rows remain local after the
+            // final attempt; no raw fallback is uploaded in their place.
+            let _ = conn.execute(
+                "UPDATE episodes SET processing_attempts=processing_attempts+1,
+                 retry_at=?2+MIN(86400,30*(1<<MIN(processing_attempts,8))) WHERE id=?1",
+                params![id, now.timestamp()],
+            );
+        }
+    }
+
     pub fn pending_ingest(&self) -> Vec<crate::domain::Episode> {
+        self.pending_ingest_at(chrono::Utc::now())
+    }
+
+    pub fn pending_ingest_at(
+        &self,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> Vec<crate::domain::Episode> {
+        let collection = self.active_collection_id();
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn
             .prepare(
                 "SELECT id,started_at,ended_at,reveal(app),reveal(window_title),reveal(url),reveal(domain),reveal(text),reveal(headings),observation_ids,content_hash,reveal(summary),ingested
-                 FROM episodes WHERE ingested=0 AND summary IS NOT NULL ORDER BY started_at",
+                 FROM episodes WHERE ingested=0 AND summary IS NOT NULL AND collection_id=?1
+                 AND NOT EXISTS(SELECT 1 FROM graph_sync WHERE episode_id=episodes.id AND state='excluded')
+                 AND (NOT EXISTS(SELECT 1 FROM memory_uploads u WHERE u.episode_id=episodes.id)
+                 OR EXISTS(SELECT 1 FROM memory_uploads u WHERE u.episode_id=episodes.id
+                 AND u.upload_state='failed' AND u.attempts<8 AND u.retry_at<=?2)) ORDER BY started_at",
             )
             .unwrap();
-        stmt.query_map([], row_to_episode)
+        stmt.query_map(params![collection, now.timestamp()], row_to_episode)
             .unwrap()
             .filter_map(|x| x.ok())
             .collect()
@@ -386,9 +573,10 @@ impl Store {
     }
 
     pub fn enqueue_ingest(&self, id: &str, payload: &str) -> rusqlite::Result<()> {
+        let collection = self.active_collection_id();
         self.conn.lock().unwrap().execute(
-            "INSERT OR IGNORE INTO ingest_queue(id,payload,attempts,last_error) VALUES(?1,seal(?2),0,NULL)",
-            params![id, payload],
+            "INSERT OR IGNORE INTO ingest_queue(id,payload,attempts,last_error,collection_id) VALUES(?1,seal(?2),0,NULL,?3)",
+            params![id, payload, collection],
         )?;
         Ok(())
     }
@@ -420,10 +608,12 @@ impl Store {
         Ok(())
     }
 
+    #[cfg(test)]
     pub fn add_reminder(&self, r: &Reminder) -> rusqlite::Result<()> {
+        let collection = self.active_collection_id();
         self.conn.lock().unwrap().execute(
-            "INSERT OR IGNORE INTO reminders(id,episode_id,text,when_iso,created_at,fired,undone,source)
-             VALUES(?1,?2,seal(?3),?4,?5,?6,?7,seal(?8))",
+            "INSERT OR IGNORE INTO reminders(id,episode_id,text,when_iso,created_at,fired,undone,source,collection_id)
+             VALUES(?1,?2,seal(?3),?4,?5,?6,?7,seal(?8),?9)",
             params![
                 r.id,
                 r.episode_id,
@@ -432,12 +622,14 @@ impl Store {
                 r.created_at,
                 r.fired as i64,
                 r.undone as i64,
-                r.source
+                r.source,
+                collection
             ],
         )?;
         Ok(())
     }
 
+    #[cfg(test)]
     pub fn reminder_exists(&self, text: &str, when_iso: &str) -> bool {
         self.conn
             .lock()
@@ -475,6 +667,21 @@ impl Store {
         .collect()
     }
 
+    #[cfg(test)]
+    pub fn active_reminders(&self) -> Vec<Reminder> {
+        let collection = self.active_collection_id();
+        self.reminders()
+            .into_iter()
+            .filter(|r| {
+                self.conn.lock().unwrap().query_row(
+                    "SELECT EXISTS(SELECT 1 FROM reminders WHERE id=?1 AND collection_id=?2)",
+                    params![r.id, collection],
+                    |row| row.get::<_, bool>(0),
+                ).unwrap_or(false)
+            })
+            .collect()
+    }
+
     pub fn undo_reminder(&self, id: &str) -> rusqlite::Result<()> {
         self.conn
             .lock()
@@ -483,11 +690,391 @@ impl Store {
         Ok(())
     }
 
-    pub fn mark_fired(&self, id: &str) -> rusqlite::Result<()> {
+    pub fn list_tasks(&self) -> rusqlite::Result<Vec<crate::domain::TrackedTask>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(&format!("{ACTIVE_TASKS} ORDER BY created_at DESC"))?;
+        let rows = stmt.query_map([], row_to_task)?;
+        rows.collect()
+    }
+
+    #[cfg(test)]
+    pub fn task(&self, id: &str) -> rusqlite::Result<Option<crate::domain::TrackedTask>> {
+        Ok(self.task_with_revision(id)?.map(|(task, _)| task))
+    }
+
+    pub fn task_with_revision(&self, id: &str) -> rusqlite::Result<Option<(crate::domain::TrackedTask, i64)>> {
+        self.conn.lock().unwrap().query_row(
+            &format!("{ACTIVE_TASKS} AND id=?1"),
+            [id],
+            row_to_task_with_revision,
+        ).optional()
+    }
+
+    #[cfg(test)]
+    pub fn due_tasks(
+        &self,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> rusqlite::Result<Vec<crate::domain::TrackedTask>> {
+        Ok(self.due_tasks_with_revisions(now)?.into_iter().map(|(task, _)| task).collect())
+    }
+
+    pub fn due_tasks_with_revisions(
+        &self,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> rusqlite::Result<Vec<(crate::domain::TrackedTask, i64)>> {
+        Ok(self.open_tasks_with_revisions(now)?.into_iter().filter(|(task, _)| {
+            task.next_check_at.as_deref().is_some_and(|at| time_not_after(at, &now))
+        }).collect())
+    }
+
+    pub fn open_tasks_with_revisions(
+        &self,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> rusqlite::Result<Vec<(crate::domain::TrackedTask, i64)>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(&format!(
+            "{ACTIVE_TASKS} AND status='open' AND owner='user' ORDER BY created_at DESC"
+        ))?;
+        let rows = stmt.query_map([], row_to_task_with_revision)?;
+        let tasks = rows.collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(tasks.into_iter().filter(|(task, _)| {
+            task.due_at.as_deref().is_none_or(|at| !task_expired(at, &now))
+                && task.snoozed_until.as_deref().is_none_or(|at| time_not_after(at, &now))
+        }).collect())
+    }
+
+    /// Tasks the extraction model may match new messages against: open ones and
+    /// those closed recently, so a repeated message is not tracked twice.
+    pub fn tasks_for_extraction(
+        &self,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> rusqlite::Result<Vec<crate::domain::TrackedTask>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(&format!(
+            "{ACTIVE_TASKS} AND (status='open' OR updated_at>=?1)
+             ORDER BY status='open' DESC, updated_at DESC LIMIT 20"
+        ))?;
+        let since = (now - chrono::Duration::days(14)).to_rfc3339();
+        let rows = stmt.query_map([since], row_to_task)?;
+        let mut tasks = rows.collect::<rusqlite::Result<Vec<_>>>()?;
+        tasks.retain(|task| !crate::memory::SECRET.is_match(&task.text));
+        Ok(tasks)
+    }
+
+    pub fn apply_extracted_task(
+        &self,
+        extracted: &crate::domain::ExtractedTask,
+        evidence_id: &str,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> rusqlite::Result<()> {
+        let hashed_key = hex::encode(sha2::Sha256::digest(extracted.key.as_bytes()));
+        let claim = task_claim(extracted);
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let collection: String = tx.query_row(
+            "SELECT v FROM kv WHERE k='active_collection_id'",
+            [],
+            |row| row.get(0),
+        )?;
+        let existing = tx.query_row(
+            // The key is a known task's ID when the model matched an existing task.
+            &format!("{ACTIVE_TASKS} AND (id=?1 OR task_key=?2) ORDER BY id=?1 DESC LIMIT 1"),
+            params![extracted.key, hashed_key],
+            row_to_task,
+        ).optional()?;
+        let task_key = existing.as_ref().map_or(hashed_key, |task| task.task_key.clone());
+        let status = match extracted.status.as_str() {
+            "done" => "done",
+            "cancelled" => "cancelled",
+            _ => "open",
+        };
+        let mut due_at = extracted.due_at.as_deref();
+        let mut time_zone = extracted.time_zone.as_deref();
+        if let Some(old) = &existing {
+            // The same message is captured again under a new ID on every visit.
+            let seen: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM task_evidence WHERE task_id=?1 AND claim=?2)",
+                params![old.id, claim],
+                |row| row.get(0),
+            )?;
+            let is_new = tx.execute(
+                "INSERT OR IGNORE INTO task_evidence(task_id,evidence_id,claim) VALUES(?1,?2,?3)",
+                params![old.id, evidence_id, claim],
+            )? != 0;
+            // Only the user reopens a closed task. A new request gets a new key.
+            let reopens = old.status != "open" && status == "open";
+            if !is_new
+                || seen
+                || reopens
+                || matches!(old.manual_status.as_deref(), Some("done" | "not_mine"))
+            {
+                return tx.commit();
+            }
+            // Evidence without a deadline does not cancel a known one.
+            if old.manual_due || due_at.is_none() {
+                due_at = old.due_at.as_deref();
+                time_zone = old.time_zone.as_deref();
+            }
+        }
+        let next_check_at = if status == "open" {
+            let kept = existing.as_ref().and_then(|old| old.next_check_at.clone());
+            let snoozed = existing.as_ref().is_some_and(|old| {
+                old.snoozed_until.as_deref().is_some_and(|until| !time_not_after(until, &now))
+            });
+            match due_at {
+                Some(due) if !snoozed => task_next_check(due, extracted.estimated_minutes, now),
+                _ => kept,
+            }
+        } else {
+            None
+        };
+        let id = existing
+            .as_ref()
+            .map(|task| task.id.clone())
+            .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+        let now_iso = now.to_rfc3339();
+        tx.execute(
+            "INSERT INTO tasks(id,collection_id,task_key,text,status,evidence_id,owner,due_at,
+             time_zone,next_check_at,snoozed_until,estimated_minutes,created_at,updated_at)
+             VALUES(?1,?2,?3,seal(?4),?5,?6,?7,?8,?9,?10,NULL,?11,?12,?12)
+             ON CONFLICT(collection_id,task_key) DO UPDATE SET
+             text=excluded.text,status=excluded.status,evidence_id=excluded.evidence_id,
+             owner=excluded.owner,due_at=excluded.due_at,time_zone=excluded.time_zone,
+             next_check_at=excluded.next_check_at,estimated_minutes=excluded.estimated_minutes,
+             updated_at=excluded.updated_at,revision=tasks.revision+1",
+            params![
+                id,
+                collection,
+                task_key,
+                extracted.text,
+                status,
+                evidence_id,
+                extracted.owner,
+                due_at,
+                time_zone,
+                next_check_at,
+                extracted.estimated_minutes.map(i64::from),
+                now_iso,
+            ],
+        )?;
+        if existing.is_none() {
+            tx.execute(
+                "INSERT INTO task_evidence(task_id,evidence_id,claim) VALUES(?1,?2,?3)",
+                params![id, evidence_id, claim],
+            )?;
+        }
+        tx.commit()
+    }
+
+    pub fn task_action(
+        &self,
+        id: &str,
+        action: &str,
+        until: Option<&str>,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> rusqlite::Result<bool> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let Some(task) = tx.query_row(
+            &format!("{ACTIVE_TASKS} AND id=?1"),
+            [id],
+            row_to_task,
+        ).optional()? else {
+            return Ok(false);
+        };
+        let mut status = task.status.clone();
+        let mut manual_status = task.manual_status.clone();
+        let mut manual_due = task.manual_due;
+        let mut due_at = task.due_at.clone();
+        let snoozed_until;
+        let default_snooze = (now + chrono::Duration::hours(1)).to_rfc3339();
+        match action {
+            "done" | "not_mine" => {
+                status = action.into();
+                manual_status = Some(action.into());
+                snoozed_until = None;
+            }
+            "snooze" => {
+                snoozed_until = Some(until.unwrap_or(&default_snooze).to_string());
+            }
+            "reopen" => {
+                status = "open".into();
+                manual_status = Some("reopen".into());
+                snoozed_until = None;
+            }
+            "reschedule" => {
+                let Some(until) = until else {
+                    return Ok(false);
+                };
+                due_at = Some(until.to_string());
+                manual_due = true;
+                status = "open".into();
+                manual_status = Some("reopen".into());
+                snoozed_until = None;
+            }
+            _ => return Ok(false),
+        }
+        let next_check_at = if action == "snooze" && status == "open" {
+            // Come back when the snooze ends, with or without a deadline.
+            snoozed_until.clone()
+        } else if status == "open" {
+            due_at
+                .as_deref()
+                .and_then(|due| task_next_check(due, task.estimated_minutes, now))
+        } else {
+            None
+        };
+        tx.execute(
+            "UPDATE tasks SET status=?2,manual_status=?3,manual_due=?4,due_at=?5,
+             snoozed_until=?6,next_check_at=?7,updated_at=?8,revision=revision+1 WHERE id=?1",
+            params![
+                id,
+                status,
+                manual_status,
+                manual_due as i64,
+                due_at,
+                snoozed_until,
+                next_check_at,
+                now.to_rfc3339()
+            ],
+        )?;
+        tx.execute(
+            "INSERT INTO task_corrections(task_id,action,until_iso,at) VALUES(?1,?2,?3,?4)",
+            params![id, action, until, now.to_rfc3339()],
+        )?;
+        tx.commit()?;
+        Ok(true)
+    }
+
+    pub fn note_task_check(
+        &self,
+        id: &str,
+        revision: i64,
+        shown: bool,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> rusqlite::Result<bool> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let row: Option<Option<String>> = tx.query_row(
+            "SELECT due_at FROM tasks WHERE id=?1 AND revision=?2 AND status='open'
+             AND collection_id=(SELECT v FROM kv WHERE k='active_collection_id')",
+            params![id, revision],
+            |row| row.get(0),
+        ).optional()?;
+        let Some(due) = row else {
+            return Ok(false);
+        };
+        let due = due
+            .and_then(|due| chrono::DateTime::parse_from_rfc3339(&due).ok())
+            .map(|due| due.with_timezone(&chrono::Utc));
+        let next = match due {
+            Some(due) if due > now => {
+                // Leave time for the pipeline's polling interval before the deadline.
+                let lead = chrono::Duration::seconds(30).min((due - now) / 2);
+                Some((now + chrono::Duration::minutes(30)).min(due - lead))
+            }
+            // Overdue: at most one check a day until the task expires.
+            Some(_) => Some(now + chrono::Duration::days(1)),
+            // An undated task is only due after a snooze. Retry until it is shown once.
+            None if shown => None,
+            None => Some(now + chrono::Duration::hours(1)),
+        };
+        tx.execute(
+            "UPDATE tasks SET next_check_at=?2,revision=revision+1 WHERE id=?1",
+            params![id, next.map(|next| next.to_rfc3339())],
+        )?;
+        tx.commit()?;
+        Ok(true)
+    }
+
+    pub fn mark_memory_upload(
+        &self,
+        episode_id: &str,
+        document_id: &str,
+        indexed: bool,
+    ) -> rusqlite::Result<()> {
+        self.mark_memory_upload_with_indexing(
+            episode_id,
+            document_id,
+            if indexed { "indexed" } else { "pending" },
+        )
+    }
+
+    pub fn mark_memory_upload_with_indexing(
+        &self,
+        episode_id: &str,
+        document_id: &str,
+        indexing_state: &str,
+    ) -> rusqlite::Result<()> {
+        let collection = self.active_collection_id();
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        tx.execute(
+            "INSERT INTO memory_uploads(episode_id,collection_id,document_id,upload_state,indexing_state,attempts,retry_at)
+             VALUES(?1,?2,?3,'uploaded',?4,0,0)
+             ON CONFLICT(episode_id) DO UPDATE SET document_id=excluded.document_id,
+             upload_state='uploaded',indexing_state=excluded.indexing_state,retry_at=0",
+            params![episode_id, collection, document_id, indexing_state],
+        )?;
+        tx.execute("UPDATE episodes SET ingested=1 WHERE id=?1", [episode_id])?;
+        tx.execute("DELETE FROM ingest_queue WHERE id=?1", [episode_id])?;
+        tx.commit()
+    }
+
+    pub fn pending_memory_indexing(&self) -> rusqlite::Result<Vec<(String, String, bool)>> {
+        let collection = self.active_collection_id();
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT episode_id,document_id,indexing_state='reprocessed' FROM memory_uploads
+             WHERE collection_id=?1 AND upload_state='uploaded' AND indexing_state IN ('pending','reprocessed')
+             AND NOT EXISTS(SELECT 1 FROM graph_sync WHERE episode_id=memory_uploads.episode_id AND state='excluded')",
+        )?;
+        let rows = stmt.query_map([collection], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })?;
+        rows.collect()
+    }
+
+    pub fn set_memory_indexing(&self, episode_id: &str, state: &str) -> rusqlite::Result<()> {
+        self.conn.lock().unwrap().execute(
+            "UPDATE memory_uploads SET indexing_state=?2 WHERE episode_id=?1",
+            params![episode_id, state],
+        )?;
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub fn memory_upload_state(&self, episode_id: &str) -> Option<(String, String)> {
         self.conn
             .lock()
             .unwrap()
-            .execute("UPDATE reminders SET fired=1 WHERE id=?1", [id])?;
+            .query_row(
+                "SELECT upload_state,indexing_state FROM memory_uploads WHERE episode_id=?1",
+                [episode_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .ok()
+    }
+
+    pub fn note_memory_upload_failure(&self, episode_id: &str) -> rusqlite::Result<()> {
+        self.note_memory_upload_failure_at(episode_id, chrono::Utc::now())
+    }
+
+    pub fn note_memory_upload_failure_at(
+        &self,
+        episode_id: &str,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> rusqlite::Result<()> {
+        let collection = self.active_collection_id();
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO memory_uploads(episode_id,collection_id,document_id,upload_state,indexing_state,attempts,retry_at)
+             VALUES(?1,?2,?3,'failed','pending',1,?4)
+             ON CONFLICT(episode_id) DO UPDATE SET upload_state='failed',attempts=attempts+1,
+             retry_at=?4+MIN(86400,30*(1<<MIN(attempts,8)))",
+            params![episode_id, collection, format!("memory:{episode_id}"), now.timestamp() + 30],
+        )?;
+        conn.execute("UPDATE episodes SET ingested=0 WHERE id=?1", [episode_id])?;
         Ok(())
     }
 
@@ -548,19 +1135,21 @@ impl Store {
     }
 
     pub fn push_recent_suggestion(&self, text: &str, memory_id: &str, at: &str) -> rusqlite::Result<()> {
+        let collection = self.active_collection_id();
         self.conn.lock().unwrap().execute(
-            "INSERT INTO recent_suggestions(text,memory_id,at) VALUES(seal(?1),?2,?3)",
-            params![text, memory_id, at],
+            "INSERT INTO recent_suggestions(text,memory_id,at,collection_id) VALUES(seal(?1),?2,?3,?4)",
+            params![text, memory_id, at, collection],
         )?;
         Ok(())
     }
 
     pub fn recent_suggestion_texts(&self, n: usize) -> Vec<String> {
+        let collection = self.active_collection_id();
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn
-            .prepare("SELECT reveal(text) FROM recent_suggestions ORDER BY id DESC LIMIT ?1")
+            .prepare("SELECT reveal(text) FROM recent_suggestions WHERE collection_id=?2 ORDER BY id DESC LIMIT ?1")
             .unwrap();
-        stmt.query_map([n as i64], |r| r.get(0))
+        stmt.query_map(params![n as i64, collection], |r| r.get(0))
             .unwrap()
             .filter_map(|x| x.ok())
             .collect()
@@ -636,11 +1225,12 @@ impl Store {
     }
 
     pub fn old_episode_ids(&self, before_iso: &str) -> Vec<String> {
+        let collection = self.active_collection_id();
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn
-            .prepare("SELECT id FROM episodes WHERE started_at < ?1")
+            .prepare("SELECT id FROM episodes WHERE started_at < ?1 AND collection_id=?2")
             .unwrap();
-        stmt.query_map([before_iso], |r| r.get(0))
+        stmt.query_map(params![before_iso, collection], |r| r.get(0))
             .unwrap()
             .filter_map(|x| x.ok())
             .collect()
@@ -654,6 +1244,106 @@ impl Store {
         }
         Ok(())
     }
+}
+
+fn ensure_column(
+    conn: &Connection,
+    table: &str,
+    column: &str,
+    declaration: &str,
+) -> rusqlite::Result<()> {
+    let sql = format!("PRAGMA table_info({table})");
+    let mut stmt = conn.prepare(&sql)?;
+    let exists = stmt
+        .query_map([], |row| row.get::<_, String>(1))?
+        .filter_map(|row| row.ok())
+        .any(|name| name == column);
+    if !exists {
+        conn.execute(
+            &format!("ALTER TABLE {table} ADD COLUMN {column} {declaration}"),
+            [],
+        )?;
+    }
+    Ok(())
+}
+
+const ACTIVE_EPISODES: &str = "SELECT id,started_at,ended_at,reveal(app),reveal(window_title),
+    reveal(url),reveal(domain),reveal(text),reveal(headings),observation_ids,content_hash,
+    reveal(summary),ingested
+    FROM episodes WHERE collection_id=(SELECT v FROM kv WHERE k='active_collection_id')
+    AND NOT EXISTS (SELECT 1 FROM graph_sync WHERE episode_id=episodes.id AND state='excluded')
+    AND NOT EXISTS (SELECT 1 FROM local_evidence WHERE episode_id=episodes.id AND forgotten=1)";
+
+const ACTIVE_TASKS: &str = "SELECT id,task_key,reveal(text),status,evidence_id,owner,due_at,
+    time_zone,next_check_at,snoozed_until,estimated_minutes,manual_status,manual_due,revision
+    FROM tasks WHERE collection_id=(SELECT v FROM kv WHERE k='active_collection_id')";
+
+fn row_to_task_with_revision(
+    row: &rusqlite::Row<'_>,
+) -> rusqlite::Result<(crate::domain::TrackedTask, i64)> {
+    Ok((row_to_task(row)?, row.get(13)?))
+}
+
+fn row_to_task(row: &rusqlite::Row<'_>) -> rusqlite::Result<crate::domain::TrackedTask> {
+    Ok(crate::domain::TrackedTask {
+        id: row.get(0)?,
+        task_key: row.get(1)?,
+        text: row.get(2)?,
+        status: row.get(3)?,
+        evidence_id: row.get(4)?,
+        owner: row.get(5)?,
+        due_at: row.get(6)?,
+        time_zone: row.get(7)?,
+        next_check_at: row.get(8)?,
+        snoozed_until: row.get(9)?,
+        estimated_minutes: row.get::<_, Option<i64>>(10)?.map(|v| v.max(0) as u32),
+        manual_status: row.get(11)?,
+        manual_due: row.get::<_, i64>(12)? != 0,
+    })
+}
+
+pub(crate) fn time_not_after(value: &str, now: &chrono::DateTime<chrono::Utc>) -> bool {
+    chrono::DateTime::parse_from_rfc3339(value)
+        .ok()
+        .is_some_and(|value| value.with_timezone(&chrono::Utc) <= *now)
+}
+
+/// Overdue tasks can still be raised for a week. Older ones only stay in the list.
+pub(crate) fn task_expired(due: &str, now: &chrono::DateTime<chrono::Utc>) -> bool {
+    time_not_after(due, &(*now - chrono::Duration::days(7)))
+}
+
+/// Identifies what a message said about a task, independent of the capture.
+/// Hashed because the quote is private text.
+fn task_claim(task: &crate::domain::ExtractedTask) -> String {
+    let quote = task
+        .evidence
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase();
+    let due = task
+        .due_at
+        .as_deref()
+        .and_then(|due| chrono::DateTime::parse_from_rfc3339(due).ok())
+        .map(|due| due.timestamp());
+    hex::encode(sha2::Sha256::digest(format!("{quote}|{}|{due:?}", task.status)))
+}
+
+fn task_next_check(
+    due: &str,
+    estimated_minutes: Option<u32>,
+    _now: chrono::DateTime<chrono::Utc>,
+) -> Option<String> {
+    let due = chrono::DateTime::parse_from_rfc3339(due).ok()?;
+    let effort = i64::from(estimated_minutes.unwrap_or(30).clamp(5, 480));
+    let lead = if effort >= 120 {
+        chrono::Duration::hours(24) + chrono::Duration::minutes(effort)
+    } else {
+        chrono::Duration::hours(2).max(chrono::Duration::minutes(effort * 2))
+    };
+    Some((due - lead).to_rfc3339())
 }
 
 fn summarize_excerpt(text: &str, max_chars: usize) -> String {
@@ -689,7 +1379,58 @@ pub(crate) fn row_to_episode(r: &rusqlite::Row) -> rusqlite::Result<crate::domai
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::Episode;
+    use crate::domain::{Episode, EpisodeSummary, ExtractedTask};
+    use chrono::{TimeZone, Utc};
+
+    fn episode(id: &str, text: &str, summary: Option<EpisodeSummary>) -> Episode {
+        Episode {
+            id: id.into(),
+            started_at: "2026-01-01T09:00:00Z".into(),
+            ended_at: "2026-01-01T09:01:00Z".into(),
+            app: "outlook.exe".into(),
+            window_title: "Inbox".into(),
+            url: None,
+            domain: None,
+            text: text.into(),
+            headings: vec![],
+            observation_ids: vec![format!("observation-{id}")],
+            content_hash: format!("hash-{id}"),
+            summary,
+            ingested: false,
+        }
+    }
+
+    fn structured(summary: &str) -> EpisodeSummary {
+        EpisodeSummary {
+            summary: summary.into(),
+            entities: vec![],
+            time_commitments: vec![],
+            durable_candidates: vec![],
+            search_description: Some(summary.into()),
+            inferred_intent: None,
+            facts: vec![],
+            tasks: vec![],
+        }
+    }
+
+    fn extracted(
+        status: &str,
+        due_at: Option<&str>,
+        estimated_minutes: u32,
+    ) -> ExtractedTask {
+        ExtractedTask {
+            key: "send-friday-build".into(),
+            text: "Send the Friday build".into(),
+            evidence: "Please send the build by Friday.".into(),
+            observation_ids: vec!["observation-source".into()],
+            owner: "user".into(),
+            status: status.into(),
+            due_at: due_at.map(str::to_owned),
+            time_zone: Some("UTC".into()),
+            estimated_minutes: Some(estimated_minutes),
+            confidence: 0.97,
+        }
+    }
 
     #[test]
     fn capture_requires_explicit_consent_and_unpaused_state() {
@@ -740,7 +1481,7 @@ mod tests {
             ingested: false,
         };
         store.insert_episode(&ep).unwrap();
-        assert!(store.episode_exists_hash("abc"));
+        assert!(store.active_episode_exists_hash("abc"));
         assert_eq!(store.pending_unsummarized(1)[0].text, "hello");
         let raw: String = store.conn.lock().unwrap().query_row("SELECT text FROM episodes", [], |r| r.get(0)).unwrap();
         assert_ne!(raw, "hello");
@@ -751,6 +1492,49 @@ mod tests {
         assert_eq!(store.queued_ingest()[0].2, 1);
         store.mark_ingested("e1").unwrap();
         assert!(store.queued_ingest().is_empty());
+    }
+
+    #[test]
+    fn episode_lookup_stays_inside_active_collection_and_excludes_denied_content() {
+        let store = Store::open(std::path::Path::new(":memory:")).unwrap();
+        let original = episode("original", "Original captured activity", None);
+        store.insert_episode(&original).unwrap();
+        assert_eq!(
+            store.active_episode_by_hash(&original.content_hash).unwrap().id,
+            original.id
+        );
+        assert!(store.pending_task_evidence().unwrap());
+
+        assert!(store.forget_active_memory_source(&original.id).unwrap());
+        assert!(store.active_episode_exists_hash(&original.content_hash));
+        assert!(store.active_episode_by_hash(&original.content_hash).is_none());
+        assert!(store.active_episode_by_id(&original.id).is_none());
+        assert!(!store.pending_task_evidence().unwrap());
+
+        store.set_kv("active_collection_id", "new-collection").unwrap();
+        assert!(!store.active_episode_exists_hash(&original.content_hash));
+        assert!(!store.forget_active_memory_source(&original.id).unwrap());
+    }
+
+    #[test]
+    fn reconnect_ignores_ineligible_rows_but_keeps_eligible_delayed_evidence() {
+        let store = Store::open(std::path::Path::new(":memory:")).unwrap();
+        let eligible = episode("eligible", "Visible message about the project deadline.", None);
+        for i in 0..8 {
+            let mut noise = episode(&format!("noise-{i}"), "tiny", None);
+            noise.started_at = "2026-12-25T12:00:00Z".into();
+            store.insert_episode(&noise).unwrap();
+        }
+        assert!(!store.pending_task_evidence().unwrap());
+        store.insert_episode(&eligible).unwrap();
+        let now = Utc::now();
+        assert_eq!(
+            store.pending_eligible_episodes(1, Some(now)).unwrap()[0].id,
+            eligible.id
+        );
+        store.note_processing_failure(&[eligible.id], now);
+        assert!(store.pending_eligible_episodes(1, Some(now)).unwrap().is_empty());
+        assert!(store.pending_task_evidence().unwrap());
     }
 
     #[test]
@@ -776,6 +1560,10 @@ mod tests {
                 entities: vec![],
                 time_commitments: vec![],
                 durable_candidates: vec![],
+                search_description: None,
+                inferred_intent: None,
+                facts: vec![],
+                tasks: vec![],
             }),
             ingested: true,
         };
@@ -815,5 +1603,222 @@ mod tests {
         assert!(snapshots[1].ingested);
 
         assert_eq!(store.recent_snapshots(1).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn fresh_collection_survives_restart_and_excludes_all_historical_work() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("state.db");
+        let collection;
+        {
+            let store = Store::open(&path).unwrap();
+            collection = store.active_collection_id();
+            let old_summary = episode(
+                "old-structured",
+                "Atlas decision from the old collection",
+                Some(structured("old Atlas decision")),
+            );
+            let old_pending = episode("old-pending", "Atlas pending from the old collection", None);
+            let fresh = episode("fresh", "Atlas new evidence", None);
+            store.insert_episode(&old_summary).unwrap();
+            store.insert_episode(&old_pending).unwrap();
+            store.insert_episode(&fresh).unwrap();
+            store.enqueue_ingest("old-structured", "legacy raw payload").unwrap();
+            let reminder = crate::domain::Reminder {
+                id: "old-reminder".into(),
+                episode_id: "old-pending".into(),
+                text: "Old alert".into(),
+                when_iso: "2020-01-01T00:00:00Z".into(),
+                created_at: "2019-01-01T00:00:00Z".into(),
+                fired: false,
+                undone: false,
+                source: "legacy".into(),
+            };
+            store.add_reminder(&reminder).unwrap();
+            let conn = store.conn.lock().unwrap();
+            conn.execute(
+                "UPDATE episodes SET collection_id=NULL WHERE id IN ('old-structured','old-pending')",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "UPDATE ingest_queue SET collection_id=NULL WHERE id='old-structured'",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "UPDATE reminders SET collection_id=NULL WHERE id='old-reminder'",
+                [],
+            )
+            .unwrap();
+        }
+        let store = Store::open(&path).unwrap();
+        assert_eq!(store.active_collection_id(), collection);
+        assert_eq!(
+            store
+                .pending_unsummarized_at(10, Utc::now())
+                .iter()
+                .map(|episode| episode.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["fresh"]
+        );
+        assert!(store.pending_ingest_at(Utc::now()).is_empty());
+        assert!(store.active_reminders().is_empty());
+        // History and the legacy encrypted outbox remain readable, not deleted.
+        assert_eq!(store.recent_snapshots(10).unwrap().len(), 3);
+        assert_eq!(store.queued_ingest().len(), 1);
+    }
+
+    #[test]
+    fn task_clock_prioritizes_effort_and_supports_snooze_offsets() {
+        let store = Store::open(std::path::Path::new(":memory:")).unwrap();
+        let now = Utc.with_ymd_and_hms(2026, 1, 1, 9, 0, 0).unwrap();
+        let due = "2026-01-02T17:00:00Z";
+        let mut substantial = extracted("open", Some(due), 240);
+        substantial.key = "substantial".into();
+        substantial.text = "Send the substantial build".into();
+        let mut quick = extracted("open", Some(due), 15);
+        quick.key = "quick".into();
+        quick.text = "Send the quick reply".into();
+        store.apply_extracted_task(&substantial, "source", now).unwrap();
+        store.apply_extracted_task(&quick, "source", now).unwrap();
+        let tasks = store.list_tasks().unwrap();
+        let substantial_task = tasks.iter().find(|task| task.task_key == substantial.key || task.text == substantial.text).unwrap();
+        let substantial_check = substantial_task.next_check_at.clone().unwrap();
+        let quick_check = tasks
+            .iter()
+            .find(|task| task.id != substantial_task.id)
+            .unwrap()
+            .next_check_at
+            .clone()
+            .unwrap();
+        assert!(substantial_check < quick_check);
+        let check = chrono::DateTime::parse_from_rfc3339(&substantial_check)
+            .unwrap()
+            .with_timezone(&Utc);
+        assert_eq!(store.due_tasks(check - chrono::Duration::minutes(1)).unwrap().len(), 0);
+        assert_eq!(store.due_tasks(check).unwrap().len(), 1);
+        let snooze = "2026-01-01T19:00:00+05:00"; // 14:00Z, not 19:00Z.
+        store
+            .task_action(&substantial_task.id, "snooze", Some(snooze), check)
+            .unwrap();
+        assert!(store.due_tasks(check).unwrap().is_empty());
+        assert_eq!(
+            store
+                .due_tasks(Utc.with_ymd_and_hms(2026, 1, 1, 14, 1, 0).unwrap())
+                .unwrap()
+                .len(),
+            1
+        );
+        let unknown = extracted("open", None, 30);
+        store.apply_extracted_task(&unknown, "source-2", now).unwrap();
+        let unknown = store
+            .list_tasks()
+            .unwrap()
+            .into_iter()
+            .find(|task| task.text == unknown.text)
+            .unwrap();
+        assert!(unknown.next_check_at.is_none());
+    }
+
+    #[test]
+    fn manual_task_corrections_survive_replayed_and_revised_evidence() {
+        let store = Store::open(std::path::Path::new(":memory:")).unwrap();
+        let now = Utc.with_ymd_and_hms(2026, 1, 1, 9, 0, 0).unwrap();
+        let due = "2026-01-02T17:00:00Z";
+        let open = extracted("open", Some(due), 60);
+        store.apply_extracted_task(&open, "email-1", now).unwrap();
+        let id = store.list_tasks().unwrap()[0].id.clone();
+        store.task_action(&id, "done", None, now).unwrap();
+        store.apply_extracted_task(&open, "email-1", now).unwrap();
+        assert_eq!(store.task(&id).unwrap().unwrap().status, "done");
+
+        store.task_action(&id, "reopen", None, now).unwrap();
+        let done = extracted("done", Some(due), 60);
+        store.apply_extracted_task(&done, "email-1", now).unwrap();
+        assert_eq!(store.task(&id).unwrap().unwrap().status, "open");
+        store.apply_extracted_task(&done, "email-2", now).unwrap();
+        assert_eq!(store.task(&id).unwrap().unwrap().status, "done");
+
+        store.task_action(&id, "reopen", None, now).unwrap();
+        let revised = extracted("open", Some("2026-01-03T17:00:00Z"), 60);
+        let corrected = "2026-01-04T18:00:00+00:00";
+        store
+            .task_action(&id, "reschedule", Some(corrected), now)
+            .unwrap();
+        store.apply_extracted_task(&revised, "email-3", now).unwrap();
+        let task = store.task(&id).unwrap().unwrap();
+        assert_eq!(task.due_at.as_deref(), Some(corrected));
+        assert_eq!(task.status, "open");
+
+        let draft = extracted("in_progress", Some(due), 60);
+        store.task_action(&id, "reopen", None, now).unwrap();
+        store.apply_extracted_task(&draft, "email-4", now).unwrap();
+        assert_eq!(store.task(&id).unwrap().unwrap().status, "open");
+        store.task_action(&id, "done", None, now).unwrap();
+        store.apply_extracted_task(&open, "email-4", now).unwrap();
+        assert_eq!(store.task(&id).unwrap().unwrap().status, "done");
+        let corrections: i64 = store
+            .conn
+            .lock()
+            .unwrap()
+            .query_row("SELECT COUNT(*) FROM task_corrections", [], |row| row.get(0))
+            .unwrap();
+        assert!(corrections >= 6);
+    }
+
+    #[test]
+    fn task_evidence_replay_does_not_override_later_updates() {
+        let store = Store::open(std::path::Path::new(":memory:")).unwrap();
+        let now = Utc.with_ymd_and_hms(2026, 1, 1, 9, 0, 0).unwrap();
+        let open = extracted("open", Some("2026-01-01T09:10:00Z"), 30);
+        let done = extracted("done", None, 30);
+        store.apply_extracted_task(&open, "request", now).unwrap();
+        let id = store.list_tasks().unwrap()[0].id.clone();
+        store.apply_extracted_task(&done, "completion", now).unwrap();
+        store.apply_extracted_task(&open, "request", now).unwrap();
+        assert_eq!(store.task(&id).unwrap().unwrap().status, "done");
+
+        store.task_action(&id, "reopen", None, now).unwrap();
+        store.apply_extracted_task(&open, "new-context", now).unwrap();
+        store.apply_extracted_task(&done, "completion", now).unwrap();
+        assert_eq!(store.task(&id).unwrap().unwrap().status, "open");
+    }
+
+    #[test]
+    fn task_check_preserves_newer_schedule_and_checks_by_deadline() {
+        let store = Store::open(std::path::Path::new(":memory:")).unwrap();
+        let now = Utc.with_ymd_and_hms(2026, 1, 1, 9, 0, 0).unwrap();
+        let initial_deadline = "2026-01-01T09:10:00Z";
+        let deadline = "2026-01-01T09:15:00Z";
+        store.apply_extracted_task(&extracted("open", Some(initial_deadline), 30), "request", now).unwrap();
+        let (task, original_revision) = store.due_tasks_with_revisions(now).unwrap().remove(0);
+        store.task_action(&task.id, "reschedule", Some(deadline), now).unwrap();
+        assert!(!store.note_task_check(&task.id, original_revision, false, now).unwrap());
+
+        let (_, revision) = store.task_with_revision(&task.id).unwrap().unwrap();
+        assert!(store.note_task_check(&task.id, revision, false, now).unwrap());
+        assert!(!store.note_task_check(&task.id, revision, false, now).unwrap());
+        let due = chrono::DateTime::parse_from_rfc3339(deadline).unwrap().with_timezone(&Utc);
+        assert!(store.due_tasks(due - chrono::Duration::seconds(31)).unwrap().is_empty());
+        assert_eq!(store.due_tasks(due - chrono::Duration::seconds(30)).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn task_contract_exposes_only_frontend_fields() {
+        let store = Store::open(std::path::Path::new(":memory:")).unwrap();
+        store
+            .apply_extracted_task(
+                &extracted("open", Some("2026-01-02T17:00:00Z"), 30),
+                "email-1",
+                Utc::now(),
+            )
+            .unwrap();
+        let value = serde_json::to_value(store.list_tasks().unwrap().remove(0)).unwrap();
+        assert!(value.get("dueAt").is_some());
+        assert!(value.get("snoozedUntil").is_some());
+        assert!(value.get("taskKey").is_none());
+        assert!(value.get("evidenceId").is_none());
+        assert!(value.get("nextCheckAt").is_none());
     }
 }

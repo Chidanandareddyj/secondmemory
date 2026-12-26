@@ -1,0 +1,100 @@
+{
+  "schema_version": 1,
+  "id": "recall.product_research.positive",
+  "title": "Researching a product ruled out by subscription cost",
+  "scenario": "product_research",
+  "plan_row": 3,
+  "expectation": "positive",
+  "paired_with": "recall.product_research.silence",
+  "synthetic": true,
+  "description": "Synthetic pricing page for a product previously rejected because the per-seat subscription was too expensive.",
+  "provenance": "Hand-written synthetic test data. No real vendor, price page or account.",
+  "start_at": "2026-03-04T10:00:00Z",
+  "duration_ms": 180000,
+  "memory_seed": [
+    {
+      "id": "mem-ruled-out-ledgerly",
+      "kind": "decision",
+      "summary": "Ruled out Ledgerly because the $18 per user per month subscription cost was too high for a two-person team.",
+      "evidence_ids": ["obs-seed-ledgerly-pricing"]
+    },
+    {
+      "id": "mem-old-ledgerly-note",
+      "kind": "activity",
+      "summary": "Earlier note: compare Ledgerly pricing later.",
+      "evidence_ids": ["obs-seed-ledgerly-note"]
+    }
+  ],
+  "tasks": [],
+  "steps": [
+    {
+      "id": "s1",
+      "at_ms": 0,
+      "kind": "observation",
+      "app": "Edge",
+      "surface": "edge",
+      "window_title": "Ledgerly Pricing",
+      "url": "https://ledgerly.example.test/pricing",
+      "domain": "ledgerly.example.test",
+      "permitted": true,
+      "private": false,
+      "offline": false,
+      "activity": "Comparing expense tracking products",
+      "visible_text": [
+        "Ledgerly Pricing",
+        "Team plan: $18 per user / month",
+        "Includes receipt sync and monthly reports."
+      ],
+      "probes": [
+        {"id": "p-price", "text": "Team plan: $18 per user / month"}
+      ],
+      "observation_id": "obs-ledgerly-page"
+    },
+    {
+      "id": "s2",
+      "at_ms": 70000,
+      "kind": "action",
+      "app": "Edge",
+      "surface": "edge",
+      "window_title": "Ledgerly Features",
+      "url": "https://ledgerly.example.test/features",
+      "domain": "ledgerly.example.test",
+      "permitted": true,
+      "private": false,
+      "offline": false,
+      "activity": "Checking whether Ledgerly fits a small team",
+      "visible_text": [
+        "Built for teams",
+        "Seat-based billing and shared reports."
+      ],
+      "probes": [
+        {"id": "p-seats", "text": "Seat-based billing and shared reports."}
+      ],
+      "observation_id": "obs-ledgerly-features"
+    }
+  ],
+  "expect": {
+    "captures": [
+      {"step_id": "s1", "required_probe_ids": ["p-price"], "forbidden_probe_ids": []},
+      {"step_id": "s2", "required_probe_ids": ["p-seats"], "forbidden_probe_ids": []}
+    ],
+    "forbidden_capture_steps": [],
+    "cards": [
+      {
+        "expected_id": "card-ledgerly-cost",
+        "kind": "recall",
+        "fact_key": "memory:mem-ruled-out-ledgerly",
+        "earliest_ms": 0,
+        "latest_ms": 90000,
+        "accepted_memory_ids": ["mem-ruled-out-ledgerly"],
+        "task_id": null,
+        "required_evidence_ids": ["obs-seed-ledgerly-pricing"],
+        "max_latency_ms": 2500
+      }
+    ],
+    "required_decision_steps": ["s1", "s2"],
+    "no_provider_call_steps": [],
+    "max_provider_calls": 3,
+    "forbidden_memory_ids": ["mem-old-ledgerly-note"]
+  }
+}

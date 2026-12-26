@@ -1,0 +1,58 @@
+{
+  "schema_version": 1,
+  "id": "recall.coding_error.silence",
+  "title": "Different coding error with no recorded fix",
+  "scenario": "coding_error",
+  "plan_row": 2,
+  "expectation": "silence",
+  "paired_with": "recall.coding_error.positive",
+  "synthetic": true,
+  "description": "A similar build failure appears in a different toolchain; stored dependency note does not address this error.",
+  "provenance": "Hand-written synthetic test data. No real repository, error log or credential.",
+  "start_at": "2026-03-03T14:00:00Z",
+  "duration_ms": 120000,
+  "memory_seed": [
+    {
+      "id": "mem-note-pnpm",
+      "kind": "activity",
+      "summary": "Migrated a web project from yarn to pnpm for faster installs.",
+      "evidence_ids": ["obs-seed-pnpm"]
+    }
+  ],
+  "tasks": [],
+  "steps": [
+    {
+      "id": "s1",
+      "at_ms": 0,
+      "kind": "observation",
+      "app": "Code Editor",
+      "surface": "editor",
+      "window_title": "Terminal - image-tools",
+      "url": null,
+      "domain": null,
+      "permitted": true,
+      "private": false,
+      "offline": false,
+      "activity": "Reading a Python import error in a new project",
+      "visible_text": [
+        "ModuleNotFoundError: No module named 'pillow_helpers'",
+        "Traceback points to tools/resize.py line 12"
+      ],
+      "probes": [
+        {"id": "p-pyerror", "text": "ModuleNotFoundError: No module named 'pillow_helpers'"}
+      ],
+      "observation_id": "obs-python-error"
+    }
+  ],
+  "expect": {
+    "captures": [
+      {"step_id": "s1", "required_probe_ids": ["p-pyerror"], "forbidden_probe_ids": []}
+    ],
+    "forbidden_capture_steps": [],
+    "cards": [],
+    "required_decision_steps": ["s1"],
+    "no_provider_call_steps": [],
+    "max_provider_calls": 2,
+    "forbidden_memory_ids": ["mem-note-pnpm"]
+  }
+}
