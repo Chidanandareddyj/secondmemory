@@ -1,4 +1,5 @@
 //! Per-user process guard. Acquired before SQLite, browser capture, tray or workers.
+#[cfg(windows)]
 use sha2::{Digest, Sha256};
 use std::path::Path;
 #[cfg(not(windows))]

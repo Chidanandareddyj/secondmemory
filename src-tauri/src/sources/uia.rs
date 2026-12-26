@@ -1,26 +1,34 @@
+#[cfg(any(windows, test))]
+use crate::sources::browser::private_marker_text;
 use crate::sources::browser::{
-    private_marker_text, BrowserContentProbe, BrowserIdentityProbe, PreparedText, ScreenLine,
+    BrowserContentProbe, BrowserIdentityProbe, PreparedText, ScreenLine,
     ScreenRect,
 };
 
-const CT_BUTTON: i32 = 50000;
-const CT_COMBOBOX: i32 = 50003;
-const CT_EDIT: i32 = 50004;
-const CT_HYPERLINK: i32 = 50005;
-const CT_IMAGE: i32 = 50006;
-const CT_LISTITEM: i32 = 50007;
-const CT_MENUITEM: i32 = 50011;
-const CT_SLIDER: i32 = 50015;
-const CT_SPINNER: i32 = 50016;
-const CT_TAB: i32 = 50018;
-const CT_TABITEM: i32 = 50019;
-const CT_TEXT: i32 = 50020;
-const CT_TREEITEM: i32 = 50024;
-const CT_DATAITEM: i32 = 50029;
-const CT_DOCUMENT: i32 = 50030;
-const CT_WINDOW: i32 = 50032;
-const CT_HEADERITEM: i32 = 50035;
-const CT_TITLEBAR: i32 = 50037;
+/// UI Automation control type IDs.
+#[cfg(any(windows, test))]
+mod control_type {
+    pub const CT_BUTTON: i32 = 50000;
+    pub const CT_COMBOBOX: i32 = 50003;
+    pub const CT_EDIT: i32 = 50004;
+    pub const CT_HYPERLINK: i32 = 50005;
+    pub const CT_IMAGE: i32 = 50006;
+    pub const CT_LISTITEM: i32 = 50007;
+    pub const CT_MENUITEM: i32 = 50011;
+    pub const CT_SLIDER: i32 = 50015;
+    pub const CT_SPINNER: i32 = 50016;
+    pub const CT_TAB: i32 = 50018;
+    pub const CT_TABITEM: i32 = 50019;
+    pub const CT_TEXT: i32 = 50020;
+    pub const CT_TREEITEM: i32 = 50024;
+    pub const CT_DATAITEM: i32 = 50029;
+    pub const CT_DOCUMENT: i32 = 50030;
+    pub const CT_WINDOW: i32 = 50032;
+    pub const CT_HEADERITEM: i32 = 50035;
+    pub const CT_TITLEBAR: i32 = 50037;
+}
+#[cfg(any(windows, test))]
+use control_type::*;
 
 /// Visible UI Automation content for a native (non-browser) window.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
