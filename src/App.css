@@ -273,6 +273,35 @@ button:disabled { opacity: 0.55; cursor: default; }
   z-index: 3;
 }
 .tk .stub.done .cp { background: #fff; color: var(--hero); }
+.tk.task { min-height: 174px; }
+.tk.task .ptitle { font-size: 22px; }
+.tk .ptasks {
+  display: flex;
+  gap: 5px;
+  flex-wrap: wrap;
+  margin-top: auto;
+  padding-top: 9px;
+  flex: none;
+}
+.tk .ptasks button {
+  border-radius: 999px;
+  padding: 5px 8px;
+  background: var(--paper);
+  color: var(--ink);
+  box-shadow: inset 0 0 0 1px rgba(90, 70, 40, 0.16);
+  font-size: 10.5px;
+  line-height: 1.2;
+  font-weight: 800;
+  white-space: nowrap;
+}
+.tk .ptasks button.pdone { background: var(--hero); color: #fff; box-shadow: none; }
+.tk .ptask-error {
+  margin-top: 5px;
+  color: #9a4434;
+  font-size: 10.5px;
+  line-height: 1.25;
+  overflow-wrap: anywhere;
+}
 .peek {
   position: absolute;
   right: 8px;
@@ -708,6 +737,79 @@ button:disabled { opacity: 0.55; cursor: default; }
   box-shadow: inset 0 0 0 1.3px rgba(90, 70, 40, 0.16);
   resize: vertical;
 }
+
+.settings-field {
+  display: block;
+  margin-top: 8px;
+  color: var(--sub);
+  font-size: 11.8px;
+  font-weight: 800;
+}
+.settings-field > span { font-weight: 400; }
+.settings-field input { display: flex; margin-top: 3px; font-weight: 400; }
+.archive-title {
+  font-family: "Nunito", "Nunito Sans", sans-serif;
+  font-size: 16px;
+  font-weight: 800;
+  margin-top: 12px;
+  color: var(--hero);
+}
+.archive-divider { border-top: 1.5px dashed var(--dash); margin: 14px 0 4px; }
+.offline-note { margin-bottom: 4px; }
+
+.task {
+  position: relative;
+  background: var(--card);
+  border-radius: 18px;
+  margin-top: 12px;
+  padding: 13px 14px;
+  box-shadow: 0 2px 8px rgba(60, 45, 20, 0.07), 0 0 0 1px rgba(90, 70, 40, 0.08);
+}
+.task.closed { opacity: 0.76; }
+.task-head { display: flex; align-items: flex-start; gap: 10px; }
+.task-head .ic {
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  background: var(--soft);
+  color: var(--hero);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+}
+.task-head .t { flex: 1; min-width: 0; }
+.task-head b {
+  display: block;
+  margin-top: 2px;
+  font-family: "Nunito", "Nunito Sans", sans-serif;
+  font-size: 15px;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+}
+.task-meta { display: flex; flex-direction: column; gap: 2px; margin: 8px 0 0 44px; }
+.task-meta span { color: var(--sub); font-size: 11.8px; }
+.task-meta .overdue { color: #9a4434; font-weight: 800; }
+.task-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+.task-actions .obtn, .task-actions .bpill { font-size: 11.5px; padding: 7px 10px; }
+.task-actions .quiet { font-size: 11.5px; }
+.deadline-editor { margin: 10px 0 0 44px; }
+.deadline-editor label { display: block; color: var(--sub); font-size: 11.8px; }
+.deadline-editor .ptask-error { margin-top: 6px; color: #9a4434; font-size: 11px; }
+.deadline-editor input {
+  display: block;
+  width: 100%;
+  height: 34px;
+  margin-top: 4px;
+  padding: 0 9px;
+  border: 0;
+  border-radius: 10px;
+  background: var(--paper);
+  box-shadow: inset 0 0 0 1.3px rgba(90, 70, 40, 0.16);
+  font-size: 12px;
+}
+.closed-tasks { margin-top: 14px; }
+.tasks-view > .empty { background: var(--card); border-radius: 18px; margin-top: 10px; }
 
 .paused-note {
   display: flex;

@@ -24,6 +24,27 @@ pub fn ocr_png(png: &[u8]) -> Option<String> {
     let rec_op = engine.RecognizeAsync(&bitmap).ok()?;
     spin_until_done(|| rec_op.Status().ok());
     let result = rec_op.GetResults().ok()?;
+    // Prefer line-by-line results so OCR preserves paragraph breaks instead of
+    // gluing separate regions into one run-on line.
+    if let Ok(lines) = result.Lines() {
+        if let Ok(n) = lines.Size() {
+            let mut out = Vec::new();
+            for i in 0..n.min(2000) {
+                if let Ok(line) = lines.GetAt(i) {
+                    if let Ok(text) = line.Text() {
+                        let text = text.to_string();
+                        let text = text.trim();
+                        if !text.is_empty() {
+                            out.push(text.to_string());
+                        }
+                    }
+                }
+            }
+            if !out.is_empty() {
+                return Some(out.join("\n"));
+            }
+        }
+    }
     result.Text().ok().map(|s| s.to_string())
 }
 
@@ -50,5 +71,17 @@ mod tests {
     #[test]
     fn ocr_absent_off_windows_is_ok() {
         let _ = super::ocr_png(&[]);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn recognizes_project_synthetic_png_without_screen_capture() {
+        let text = super::ocr_png(include_bytes!(
+            "../../../site/screenshots/1440-demo-birthday.png"
+        ))
+        .expect("Windows OCR should read the synthetic project demo")
+        .to_lowercase();
+        assert!(text.contains("birthday"), "OCR missed the demo heading");
+        assert!(text.contains("maya"), "OCR missed the demo recipient");
     }
 }

@@ -245,21 +245,23 @@ fn clamp_to_monitor(app: &AppHandle, win: &WebviewWindow, mut x: i32, mut y: i32
     PhysicalPosition::new(x, y)
 }
 
+#[cfg(windows)]
+pub(crate) fn show_popup_hwnd(hwnd: windows::Win32::Foundation::HWND) {
+    use windows::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_SHOWNOACTIVATE};
+    unsafe {
+        let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+    }
+}
+
 fn show_no_activate(window: &WebviewWindow) {
     // Keep the user's typing window focused; the builder sets focused(false).
     #[cfg(windows)]
     {
-        use windows::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_SHOWNOACTIVATE};
         if let Ok(hwnd) = window.hwnd() {
-            unsafe {
-                let _ = ShowWindow(
-                    windows::Win32::Foundation::HWND(hwnd.0),
-                    SW_SHOWNOACTIVATE,
-                );
-            }
-            return;
+            show_popup_hwnd(windows::Win32::Foundation::HWND(hwnd.0));
         }
     }
+    #[cfg(not(windows))]
     let _ = window.show();
 }
 
@@ -434,6 +436,12 @@ pub fn sync(app: &AppHandle) {
         return;
     }
 
+    if state.0.widget.lock().unwrap().offline {
+        hide(app, "popup");
+        apply_tray(app, &ui, TrayKind::Idle);
+        return;
+    }
+
     let copied = ui.copied_at.lock().unwrap().is_some();
     if copied {
         if clear_expired(&ui.copied_at, Duration::from_millis(COPIED_HIDE_MS)) {
@@ -573,6 +581,13 @@ pub fn on_tray(app: &AppHandle, event: TrayIconEvent) {
 }
 
 #[tauri::command]
+pub fn ui_connectivity_lost(app: AppHandle, state: State<AppState>) {
+    let _capture = state.0.builder.lock().unwrap();
+    state.0.recall_unavailable(chrono::Utc::now());
+    hide(&app, "popup");
+}
+
+#[tauri::command]
 pub fn ui_ignore_popup(app: AppHandle, ui: State<Ui>, state: State<AppState>) {
     let id = current_id(&state);
     if let Some(id) = id.as_ref() {
@@ -656,5 +671,184 @@ mod tests {
             Duration::from_millis(POPUP_IGNORE_MS)
         ));
         assert!(deadline.lock().unwrap().is_some());
+    }
+}
+
+/// Opt-in Win32 smoke test for the production native popup-show helper.
+///
+/// Run explicitly with:
+/// `$env:SECOND_MEMORY_POPUP_FOCUS_SMOKE=1; cargo test native_popup_show_preserves_edit_focus --lib -- --ignored --exact --nocapture --test-threads=1`
+///
+/// All windows belong to this test on a newly-created desktop. The user's input
+/// desktop is never switched, enumerated, or inspected, and no Tauri app or
+/// application history is started.
+#[cfg(all(test, windows))]
+mod native_popup_focus_smoke {
+    use super::show_popup_hwnd;
+    use std::ffi::c_void;
+    use windows::core::PCWSTR;
+    use windows::Win32::Foundation::{GetLastError, HINSTANCE, HWND};
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetActiveWindow, SetFocus};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DestroyWindow, ShowWindow, HMENU, SW_SHOW, WINDOW_EX_STYLE,
+        WS_OVERLAPPEDWINDOW, WS_POPUP, WS_TABSTOP, WS_VISIBLE,
+    };
+
+    const OPT_IN: &str = "SECOND_MEMORY_POPUP_FOCUS_SMOKE";
+    const DESKTOP_ALL_ACCESS: u32 = 0x000F_01FF;
+
+    #[test]
+    #[ignore = "opt-in native Windows integration; creates isolated test windows"]
+    fn native_popup_show_preserves_edit_focus() {
+        if std::env::var(OPT_IN).as_deref() != Ok("1") {
+            eprintln!("native popup focus smoke skipped: set {OPT_IN}=1 to opt in");
+            return;
+        }
+
+        let desktop = TestDesktop::create().expect("create isolated test desktop");
+        let edit = TestWindow::create("EDIT", WS_OVERLAPPEDWINDOW | WS_VISIBLE | WS_TABSTOP)
+            .expect("create test-owned edit window");
+        let popup = TestWindow::create("STATIC", WS_OVERLAPPEDWINDOW | WS_POPUP)
+            .expect("create test-owned popup window");
+
+        unsafe {
+            // Activate and focus only windows created above. GetFocus is local to
+            // this test thread, so this never queries a real user's window.
+            let _ = ShowWindow(edit.0, SW_SHOW);
+            let _ = SetActiveWindow(edit.0);
+            let _ = SetFocus(edit.0);
+            assert_eq!(GetFocus(), edit.0, "test edit did not acquire focus");
+
+            for show in 1..=2 {
+                show_popup_hwnd(popup.0);
+                assert_eq!(
+                    GetFocus(),
+                    edit.0,
+                    "production popup show {show} moved keyboard focus"
+                );
+            }
+        }
+
+        drop(popup);
+        drop(edit);
+        drop(desktop);
+    }
+
+    struct TestWindow(HWND);
+
+    impl TestWindow {
+        fn create(
+            class: &str,
+            style: windows::Win32::UI::WindowsAndMessaging::WINDOW_STYLE,
+        ) -> Result<Self, String> {
+            let class = wide(class);
+            let title = wide("Second Memory synthetic focus test");
+            let hwnd = unsafe {
+                CreateWindowExW(
+                    WINDOW_EX_STYLE::default(),
+                    PCWSTR(class.as_ptr()),
+                    PCWSTR(title.as_ptr()),
+                    style,
+                    0,
+                    0,
+                    320,
+                    120,
+                    HWND::default(),
+                    HMENU::default(),
+                    HINSTANCE::default(),
+                    None,
+                )
+            }
+            .map_err(|error| format!("CreateWindowExW: {error}"))?;
+            Ok(Self(hwnd))
+        }
+    }
+
+    impl Drop for TestWindow {
+        fn drop(&mut self) {
+            unsafe {
+                let _ = DestroyWindow(self.0);
+            }
+        }
+    }
+
+    struct TestDesktop {
+        handle: *mut c_void,
+        previous_thread_desktop: *mut c_void,
+    }
+
+    impl TestDesktop {
+        fn create() -> Result<Self, String> {
+            let name = wide(&format!(
+                "second-memory-popup-focus-{}-{}",
+                std::process::id(),
+                uuid::Uuid::new_v4().simple()
+            ));
+            let handle = unsafe {
+                CreateDesktopW(
+                    name.as_ptr(),
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    0,
+                    DESKTOP_ALL_ACCESS,
+                    std::ptr::null(),
+                )
+            };
+            if handle.is_null() {
+                return Err(last_error("CreateDesktopW"));
+            }
+            unsafe {
+                let previous = GetThreadDesktop(GetCurrentThreadId());
+                if previous.is_null() || !SetThreadDesktop(handle).as_bool() {
+                    let error = last_error("SetThreadDesktop");
+                    let _ = CloseDesktop(handle);
+                    return Err(error);
+                }
+                Ok(Self {
+                    handle,
+                    previous_thread_desktop: previous,
+                })
+            }
+        }
+    }
+
+    impl Drop for TestDesktop {
+        fn drop(&mut self) {
+            unsafe {
+                let _ = SetThreadDesktop(self.previous_thread_desktop);
+                let _ = CloseDesktop(self.handle);
+            }
+        }
+    }
+
+    fn wide(value: &str) -> Vec<u16> {
+        value.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+
+    fn last_error(operation: &str) -> String {
+        format!(
+            "{operation} failed with Win32 error {}",
+            unsafe { GetLastError() }.0
+        )
+    }
+
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn CreateDesktopW(
+            desktop: *const u16,
+            device: *const u16,
+            devmode: *const c_void,
+            flags: u32,
+            desired_access: u32,
+            security_attributes: *const c_void,
+        ) -> *mut c_void;
+        fn CloseDesktop(desktop: *mut c_void) -> windows::Win32::Foundation::BOOL;
+        fn GetThreadDesktop(thread_id: u32) -> *mut c_void;
+        fn SetThreadDesktop(desktop: *mut c_void) -> windows::Win32::Foundation::BOOL;
+    }
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetCurrentThreadId() -> u32;
     }
 }

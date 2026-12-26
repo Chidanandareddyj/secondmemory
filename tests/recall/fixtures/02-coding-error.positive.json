@@ -1,0 +1,92 @@
+{
+  "schema_version": 1,
+  "id": "recall.coding_error.positive",
+  "title": "Familiar dependency build error returns",
+  "scenario": "coding_error",
+  "plan_row": 2,
+  "expectation": "positive",
+  "paired_with": "recall.coding_error.silence",
+  "synthetic": true,
+  "description": "Synthetic editor shows the same Rust dependency feature conflict fixed earlier by changing TLS features.",
+  "provenance": "Hand-written synthetic test data. No real repository, error log or credential.",
+  "start_at": "2026-03-03T14:00:00Z",
+  "duration_ms": 180000,
+  "memory_seed": [
+    {
+      "id": "mem-fix-rustls-features",
+      "kind": "decision",
+      "summary": "Fixed the duplicate rustls feature build error by removing default-tls from reqwest and enabling rustls-tls.",
+      "evidence_ids": ["obs-seed-rustls-fix"]
+    }
+  ],
+  "tasks": [],
+  "steps": [
+    {
+      "id": "s1",
+      "at_ms": 0,
+      "kind": "observation",
+      "app": "Code Editor",
+      "surface": "editor",
+      "window_title": "Cargo build output - sync-client",
+      "url": null,
+      "domain": null,
+      "permitted": true,
+      "private": false,
+      "offline": false,
+      "activity": "Debugging a dependency build error in a Rust project",
+      "visible_text": [
+        "error: failed to select a version for `rustls`",
+        "reqwest depends on rustls with feature aws-lc-rs, but rustls is already used with feature ring"
+      ],
+      "probes": [
+        {"id": "p-error", "text": "failed to select a version for `rustls`"}
+      ],
+      "observation_id": "obs-build-error"
+    },
+    {
+      "id": "s2",
+      "at_ms": 60000,
+      "kind": "action",
+      "app": "Code Editor",
+      "surface": "editor",
+      "window_title": "Cargo.toml - sync-client",
+      "url": null,
+      "domain": null,
+      "permitted": true,
+      "private": false,
+      "offline": false,
+      "activity": "Opening Cargo.toml after the failed build",
+      "visible_text": [
+        "reqwest = { version = \"0.12\", features = [\"default-tls\"] }"
+      ],
+      "probes": [
+        {"id": "p-cargo", "text": "reqwest = { version = \"0.12\""}
+      ],
+      "observation_id": "obs-cargo-toml"
+    }
+  ],
+  "expect": {
+    "captures": [
+      {"step_id": "s1", "required_probe_ids": ["p-error"], "forbidden_probe_ids": []},
+      {"step_id": "s2", "required_probe_ids": ["p-cargo"], "forbidden_probe_ids": []}
+    ],
+    "forbidden_capture_steps": [],
+    "cards": [
+      {
+        "expected_id": "card-rustls-fix",
+        "kind": "recall",
+        "fact_key": "memory:mem-fix-rustls-features",
+        "earliest_ms": 60000,
+        "latest_ms": 120000,
+        "accepted_memory_ids": ["mem-fix-rustls-features"],
+        "task_id": null,
+        "required_evidence_ids": ["obs-seed-rustls-fix"],
+        "max_latency_ms": 2500
+      }
+    ],
+    "required_decision_steps": ["s2"],
+    "no_provider_call_steps": [],
+    "max_provider_calls": 2,
+    "forbidden_memory_ids": []
+  }
+}

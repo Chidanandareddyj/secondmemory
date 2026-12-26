@@ -67,16 +67,22 @@ export function Welcome({
             I remember things for you.
           </h1>
           <p>
-            After you consent, this app captures visible text from the foreground window and browser
-            pages, using OCR when needed. It remembers useful details locally and suggests them as
-            you work. With API keys configured, captured text can also go to Supermemory and your
-            model providers. Paid models can incur charges.
+            After you consent, Nimbus captures visible text from permitted foreground Windows apps
+            and browser pages, using local OCR when needed. No browser extension is required.
+            Unidentified, private, protected and excluded pages are skipped before their content is
+            retained or sent anywhere.
+          </p>
+          <p>
+            Original observations stay on this device. With providers configured, cleaned text goes
+            to your chosen model and only structured memories go to Supermemory. Offline activity is
+            queued locally while processing and reminders pause. Tasks come only from requests and
+            commitments in visible email and messages; Nimbus never connects to your accounts.
           </p>
           <div className="warn">
             <p>
-              The app skips input controls. Passwords or OTPs that are visible as pixels can still
-              appear in OCR. Free LLM endpoints may train on submitted screen text. Local recall
-              needs no API keys.
+              The app skips input controls, but passwords or OTPs visible as pixels can still appear
+              in OCR. Review the denylist and your provider's data policy. Paid models can incur
+              charges, and free endpoints may train on submitted text.
             </p>
           </div>
           {(error || w.last_error) && (

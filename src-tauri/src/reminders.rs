@@ -41,7 +41,7 @@ pub fn maybe_create_reminders(
 
 pub fn due_reminders(store: &Store, now: DateTime<Utc>) -> Vec<Reminder> {
     store
-        .reminders()
+        .active_reminders()
         .into_iter()
         .filter(|r| {
             if r.fired || r.undone {

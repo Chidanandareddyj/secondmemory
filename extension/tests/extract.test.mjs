@@ -68,6 +68,40 @@ test("the service worker rejects inactive tabs and unfocused windows before nati
   }
 });
 
+test("the service worker forwards browser-reported privacy and rejects unknown status", async () => {
+  const posted = [];
+  const env = vm.createContext({chrome: {
+    runtime: {
+      onMessage: {addListener(fn) { env.listener = fn; }},
+      connectNative: () => ({
+        postMessage(message) {
+          posted.push(message);
+          queueMicrotask(() => env.portListener?.({session: message.session}));
+        },
+        onMessage: {addListener(fn) { env.portListener = fn; }},
+        onDisconnect: {addListener() {}}
+      })
+    },
+    windows: {get: async () => ({focused: true})}
+  }});
+  vm.runInContext(load("background.js"), env);
+  const send = (incognito) => new Promise(resolve => {
+    const tab = {active: true, windowId: 3};
+    if (incognito !== undefined) tab.incognito = incognito;
+    env.listener(
+      {type: "frame", session: "session", payload: {url: "https://docs.example/a", title: "Docs"}},
+      {tab, frameId: 0, url: "https://docs.example/a"},
+      resolve
+    );
+  });
+  assert.equal(await send(false), true);
+  assert.equal(posted[0].private, false);
+  assert.equal(await send(true), true);
+  assert.equal(posted[1].private, true);
+  assert.equal(await send(undefined), false);
+  assert.equal(posted.length, 2);
+});
+
 test("skips inputs, textareas, contenteditable, password types", () => {
   assert.equal(shouldSkip({ tagName: "INPUT", getAttribute: (k) => (k === "type" ? "password" : null) }), true);
   assert.equal(shouldSkip({ tagName: "TEXTAREA", getAttribute: () => null }), true);

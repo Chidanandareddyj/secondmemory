@@ -1,0 +1,100 @@
+{
+  "schema_version": 1,
+  "id": "recall.job_application.positive",
+  "title": "Applying for a job that needs a familiar stack",
+  "scenario": "job_application",
+  "plan_row": 1,
+  "expectation": "positive",
+  "paired_with": "recall.job_application.silence",
+  "synthetic": true,
+  "description": "Synthetic applicant writes a project summary for a job listing that asks for Rust, Tauri and React.",
+  "provenance": "Hand-written synthetic test data. No real person, employer, URL or private content.",
+  "start_at": "2026-03-02T09:00:00Z",
+  "duration_ms": 180000,
+  "memory_seed": [
+    {
+      "id": "mem-project-journal",
+      "kind": "activity",
+      "summary": "Built a desktop journal app with Rust, Tauri 2 and React; shipped a Windows tray build.",
+      "evidence_ids": ["obs-seed-project-journal"]
+    },
+    {
+      "id": "mem-preference-rust",
+      "kind": "preference",
+      "summary": "Preferred Rust for local desktop backends.",
+      "evidence_ids": ["obs-seed-preference-rust"]
+    }
+  ],
+  "tasks": [],
+  "steps": [
+    {
+      "id": "s1",
+      "at_ms": 0,
+      "kind": "observation",
+      "app": "Chrome",
+      "surface": "chrome",
+      "window_title": "Careers - Backend Engineer",
+      "url": "https://jobs.example.test/backend-engineer",
+      "domain": "jobs.example.test",
+      "permitted": true,
+      "private": false,
+      "offline": false,
+      "activity": "Reading a job listing for a desktop engineer role",
+      "visible_text": [
+        "Backend Engineer",
+        "Requirements: Rust, Tauri, React and SQLite.",
+        "Apply with a short project summary."
+      ],
+      "probes": [
+        {"id": "p-req", "text": "Requirements: Rust, Tauri, React and SQLite."}
+      ],
+      "observation_id": "obs-job-listing"
+    },
+    {
+      "id": "s2",
+      "at_ms": 45000,
+      "kind": "observation",
+      "app": "Chrome",
+      "surface": "chrome",
+      "window_title": "Application draft",
+      "url": "https://jobs.example.test/backend-engineer/apply",
+      "domain": "jobs.example.test",
+      "permitted": true,
+      "private": false,
+      "offline": false,
+      "activity": "Typing a project summary into the application form",
+      "visible_text": [
+        "Project summary",
+        "Describe a project that used Rust and Tauri."
+      ],
+      "probes": [
+        {"id": "p-form", "text": "Describe a project that used Rust and Tauri."}
+      ],
+      "observation_id": "obs-job-form"
+    }
+  ],
+  "expect": {
+    "captures": [
+      {"step_id": "s1", "required_probe_ids": ["p-req"], "forbidden_probe_ids": []},
+      {"step_id": "s2", "required_probe_ids": ["p-form"], "forbidden_probe_ids": []}
+    ],
+    "forbidden_capture_steps": [],
+    "cards": [
+      {
+        "expected_id": "card-job-stack",
+        "kind": "recall",
+        "fact_key": "memory:mem-project-journal",
+        "earliest_ms": 45000,
+        "latest_ms": 90000,
+        "accepted_memory_ids": ["mem-project-journal"],
+        "task_id": null,
+        "required_evidence_ids": ["obs-seed-project-journal"],
+        "max_latency_ms": 2500
+      }
+    ],
+    "required_decision_steps": ["s2"],
+    "no_provider_call_steps": [],
+    "max_provider_calls": 2,
+    "forbidden_memory_ids": []
+  }
+}

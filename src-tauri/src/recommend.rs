@@ -1,11 +1,15 @@
+#[cfg(test)]
 use crate::domain::{
-    CurrentContext, RecommendationDecision, RetrievedMemory, VisibleSuggestion,
+    RecommendationDecision, RetrievedMemory, VisibleSuggestion,
     MIN_RECOMMEND_CONFIDENCE, RETRIEVAL_ONLY_THRESHOLD, RETRIEVAL_SCORE_THRESHOLD,
     WRONG_VOTES_TO_SUPPRESS,
 };
-use chrono::{DateTime, Duration, Utc};
+use chrono::{DateTime, Utc};
+#[cfg(test)]
+use chrono::Duration;
 
 /// Reject unsafe sources before they can be sent to the recommendation model.
+#[cfg(test)]
 pub(crate) fn graph_candidate(
     m: &RetrievedMemory,
     current_id: &str,
@@ -34,6 +38,7 @@ pub(crate) fn graph_candidate(
         })
 }
 
+#[cfg(test)]
 pub(crate) fn source_allowed(
     store: &crate::storage::Store,
     m: &RetrievedMemory,
@@ -83,11 +88,7 @@ pub(crate) fn source_allowed(
     }
 }
 
-pub fn retrieval_gate(best: Option<&RetrievedMemory>) -> bool {
-    best.map(|m| m.score >= RETRIEVAL_SCORE_THRESHOLD)
-        .unwrap_or(false)
-}
-
+#[cfg(test)]
 pub fn retrieval_only_suggestion(best: &RetrievedMemory) -> Option<VisibleSuggestion> {
     if best.score < RETRIEVAL_ONLY_THRESHOLD {
         return None;
@@ -101,9 +102,11 @@ pub fn retrieval_only_suggestion(best: &RetrievedMemory) -> Option<VisibleSugges
         judged: false,
         open_url: best.url.clone(),
         copy_value: None,
+        task_id: None,
     })
 }
 
+#[cfg(test)]
 pub fn citation_allowed(decision: &RecommendationDecision, retrieved: &[RetrievedMemory]) -> bool {
     let Some(id) = decision.cited_memory_id.as_deref() else {
         return !decision.recommend;
@@ -169,14 +172,7 @@ pub fn next_cooldown_ms(current_ms: i64, feedback: &str) -> i64 {
     }
 }
 
-pub fn context_key(ctx: &CurrentContext) -> String {
-    format!(
-        "{}|{}",
-        ctx.app.to_lowercase(),
-        ctx.domain.clone().unwrap_or_default().to_lowercase()
-    )
-}
-
+#[cfg(test)]
 pub fn apply_gates(
     decision: RecommendationDecision,
     retrieved: &[RetrievedMemory],
@@ -225,9 +221,11 @@ pub fn apply_gates(
         judged: true,
         open_url: decision.cited_url.or(mem.url.clone()),
         copy_value: decision.copy_value,
+        task_id: None,
     })
 }
 
+#[cfg(test)]
 fn is_stale(mem: &RetrievedMemory, now: DateTime<Utc>) -> bool {
     let Some(at) = &mem.captured_at else {
         return false;

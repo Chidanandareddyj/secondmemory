@@ -1,0 +1,81 @@
+{
+  "schema_version": 1,
+  "id": "recall.unfinished_work.positive",
+  "title": "Returning to the duplicate-instance investigation",
+  "scenario": "unfinished_work",
+  "plan_row": 4,
+  "expectation": "positive",
+  "paired_with": "recall.unfinished_work.silence",
+  "synthetic": true,
+  "description": "Synthetic user reopens notes about duplicate app instances; stored memory records where the investigation stopped.",
+  "provenance": "Hand-written synthetic test data. No real process listing, log or private note.",
+  "start_at": "2026-03-05T11:00:00Z",
+  "duration_ms": 180000,
+  "memory_seed": [
+    {
+      "id": "mem-duplicate-investigation",
+      "kind": "unfinished_work",
+      "summary": "Investigation into duplicate app instances stopped after confirming two app processes but before finding the launch source; next step is to inspect autostart entries.",
+      "evidence_ids": ["obs-seed-duplicate-notes"]
+    }
+  ],
+  "tasks": [
+    {
+      "id": "task-duplicate-investigation",
+      "text": "Find why two app instances start at sign-in",
+      "owner": "user",
+      "state": "open",
+      "due_at": null,
+      "evidence_ids": ["obs-seed-duplicate-notes"],
+      "estimated_effort": "substantial"
+    }
+  ],
+  "steps": [
+    {
+      "id": "s1",
+      "at_ms": 0,
+      "kind": "observation",
+      "app": "Code Editor",
+      "surface": "editor",
+      "window_title": "notes/duplicate-instances.md",
+      "url": null,
+      "domain": null,
+      "permitted": true,
+      "private": false,
+      "offline": false,
+      "activity": "Returning to the duplicate app instance notes",
+      "visible_text": [
+        "Duplicate app instances",
+        "Observed two app processes after sign-in.",
+        "Still need to check autostart entries."
+      ],
+      "probes": [
+        {"id": "p-notes", "text": "Still need to check autostart entries."}
+      ],
+      "observation_id": "obs-duplicate-notes-open"
+    }
+  ],
+  "expect": {
+    "captures": [
+      {"step_id": "s1", "required_probe_ids": ["p-notes"], "forbidden_probe_ids": []}
+    ],
+    "forbidden_capture_steps": [],
+    "cards": [
+      {
+        "expected_id": "card-duplicate-stop-point",
+        "kind": "recall",
+        "fact_key": "memory:mem-duplicate-investigation",
+        "earliest_ms": 0,
+        "latest_ms": 60000,
+        "accepted_memory_ids": ["mem-duplicate-investigation"],
+        "task_id": null,
+        "required_evidence_ids": ["obs-seed-duplicate-notes"],
+        "max_latency_ms": 2500
+      }
+    ],
+    "required_decision_steps": ["s1"],
+    "no_provider_call_steps": [],
+    "max_provider_calls": 2,
+    "forbidden_memory_ids": []
+  }
+}

@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::{
     collections::BTreeMap,
-    sync::{Arc, Mutex},
+    sync::Mutex,
 };
 use tauri::State;
 
@@ -265,6 +265,7 @@ fn select(
     })
 }
 
+#[cfg(test)]
 async fn tick(app: &App, ep: Episode) -> Result<String, String> {
     let store = &app.store;
     let today = day();
@@ -331,38 +332,6 @@ async fn tick(app: &App, ep: Episode) -> Result<String, String> {
     }
     Ok(quiet.into())
 }
-pub async fn run(app: Arc<App>) {
-    let mut previous = String::new();
-    let mut next = Utc::now();
-    loop {
-        // Optional AI memory is off by default. While it is off, wake every 15 s
-        // instead of every 3 s; enabling it takes effect within that window.
-        // Paused or switched off, it only checks once a minute.
-        let wait = if enabled(&app) && app.store.capturing() { 3 } else { 60 };
-        tokio::time::sleep(std::time::Duration::from_secs(wait)).await;
-        let mut changes = app.changes.subscribe();
-        if !app.store.capturing() || !enabled(&app) || Utc::now() < next {
-            continue;
-        }
-        let Some(ep) = app.last_episode.lock().unwrap().clone() else {
-            continue;
-        };
-        if previous == ep.content_hash || !eligible(&ep) {
-            continue;
-        }
-        previous = ep.content_hash.clone();
-        next = Utc::now() + Duration::seconds(45);
-        tokio::select! {
-            biased;
-            _=changes.changed()=>{},
-            result=tick(&app,ep)=>{
-                if result.is_err(){next=Utc::now()+Duration::minutes(5);}
-                *app.intelligence.status.lock().unwrap()=result.unwrap_or_else(|e|e);
-            }
-        }
-    }
-}
-
 pub(crate) fn fixture(id: &str, title: &str, text: &str, minutes: i64) -> Episode {
     let time = (Utc::now() - Duration::minutes(minutes)).to_rfc3339();
     Episode {

@@ -1,0 +1,104 @@
+{
+  "schema_version": 1,
+  "id": "recall.deadline_request.positive",
+  "title": "Chat request asks for a build by Friday",
+  "scenario": "deadline_request",
+  "plan_row": 7,
+  "expectation": "positive",
+  "paired_with": "recall.deadline_request.silence",
+  "synthetic": true,
+  "description": "Synthetic direct chat asks the user to send a Windows build by Friday; a draft is in progress and a reminder should appear with time left.",
+  "provenance": "Hand-written synthetic test data. No real chat, colleague, message or deadline.",
+  "start_at": "2026-03-05T09:00:00Z",
+  "duration_ms": 28800000,
+  "memory_seed": [
+    {
+      "id": "mem-friday-build-request",
+      "kind": "unfinished_work",
+      "summary": "A teammate asked the user to send the Windows build by Friday 17:00; the task is open and a draft exists.",
+      "evidence_ids": ["obs-chat-build-request"]
+    }
+  ],
+  "tasks": [
+    {
+      "id": "task-friday-build",
+      "text": "Send the Windows build by Friday",
+      "owner": "user",
+      "state": "open",
+      "due_at": "2026-03-06T17:00:00Z",
+      "evidence_ids": ["obs-chat-build-request"],
+      "estimated_effort": "substantial"
+    }
+  ],
+  "steps": [
+    {
+      "id": "s1",
+      "at_ms": 0,
+      "kind": "observation",
+      "app": "Chat App",
+      "surface": "chat",
+      "window_title": "Chat - Morgan (Direct)",
+      "url": null,
+      "domain": null,
+      "permitted": true,
+      "private": false,
+      "offline": false,
+      "activity": "Reading a direct message asking for a build",
+      "visible_text": [
+        "Morgan: Could you send the Windows build by Friday 17:00?",
+        "Morgan: Thanks, we need it for the pilot."
+      ],
+      "probes": [
+        {"id": "p-request", "text": "Could you send the Windows build by Friday 17:00?"}
+      ],
+      "observation_id": "obs-chat-build-request"
+    },
+    {
+      "id": "s2",
+      "at_ms": 1800000,
+      "kind": "observation",
+      "app": "Code Editor",
+      "surface": "editor",
+      "window_title": "release-notes.md",
+      "url": null,
+      "domain": null,
+      "permitted": true,
+      "private": false,
+      "offline": false,
+      "activity": "Writing release notes for the Windows build draft",
+      "visible_text": [
+        "Windows build draft",
+        "Installer script written; tests still pending."
+      ],
+      "probes": [
+        {"id": "p-draft", "text": "Installer script written; tests still pending."}
+      ],
+      "observation_id": "obs-build-draft"
+    }
+  ],
+  "expect": {
+    "captures": [
+      {"step_id": "s1", "required_probe_ids": ["p-request"], "forbidden_probe_ids": []},
+      {"step_id": "s2", "required_probe_ids": ["p-draft"], "forbidden_probe_ids": []}
+    ],
+    "forbidden_capture_steps": [],
+    "cards": [
+      {
+        "expected_id": "card-friday-build",
+        "kind": "reminder",
+        "fact_key": "task:task-friday-build",
+        "earliest_ms": 0,
+        "latest_ms": 28800000,
+        "accepted_memory_ids": ["mem-friday-build-request"],
+        "task_id": "task-friday-build",
+        "required_evidence_ids": ["obs-chat-build-request"],
+        "action_deadline_ms": 115200000,
+        "max_latency_ms": 3000
+      }
+    ],
+    "required_decision_steps": ["s2"],
+    "no_provider_call_steps": [],
+    "max_provider_calls": 3,
+    "forbidden_memory_ids": []
+  }
+}

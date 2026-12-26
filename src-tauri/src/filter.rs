@@ -19,7 +19,7 @@ const SKIP_ROLES: &[&str] = &[
     "slider",
 ];
 
-#[cfg(any(windows, test))]
+#[cfg(test)]
 const SKIP_UIA: &[&str] = &[
     "edit",
     "document",
@@ -27,6 +27,16 @@ const SKIP_UIA: &[&str] = &[
     "combobox",
     "spinner",
     "slider",
+];
+
+/// Known Windows secure/protected surfaces that must never be captured.
+const PROTECTED_APPS: &[&str] = &[
+    "logonui.exe",
+    "lockapp.exe",
+    "consent.exe",
+    "credentialui.exe",
+    "credentialuibroker.exe",
+    "securityhealthhost.exe",
 ];
 
 pub fn should_skip_dom_node(tag: &str, role: Option<&str>, input_type: Option<&str>, content_editable: bool) -> bool {
@@ -51,7 +61,7 @@ pub fn should_skip_dom_node(tag: &str, role: Option<&str>, input_type: Option<&s
     false
 }
 
-#[cfg(any(windows, test))]
+#[cfg(test)]
 pub fn should_skip_uia(control_type: &str, is_password: bool) -> bool {
     if is_password {
         return true;
@@ -59,7 +69,13 @@ pub fn should_skip_uia(control_type: &str, is_password: bool) -> bool {
     SKIP_UIA.contains(&control_type.to_lowercase().as_str())
 }
 
-// Kept for the capture filter; not wired into the pipeline yet.
+/// True for Windows surfaces (lock screen, UAC, credential prompts) that are
+/// protected by the OS and must not be captured or read.
+pub fn is_protected_app(app: &str) -> bool {
+    PROTECTED_APPS.contains(&app.to_lowercase().as_str())
+}
+
+/// Kept for the capture filter; not wired into the pipeline yet.
 #[allow(dead_code)]
 pub fn looks_like_typed_secret(text: &str) -> bool {
     let t = text.trim();
@@ -70,13 +86,72 @@ pub fn looks_like_typed_secret(text: &str) -> bool {
     lower.contains("password") && t.len() < 40
 }
 
+pub fn normalize_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Trim, collapse whitespace per line, and remove empty/adjacent duplicate
+/// lines. Used for companion frames, OCR output and native UIA text.
+pub fn dedupe_lines(text: &str) -> String {
+    let mut out: Vec<String> = Vec::new();
+    for raw in text.lines() {
+        let line = normalize_line(raw);
+        if line.is_empty() {
+            continue;
+        }
+        if out.last().is_some_and(|last| last.eq_ignore_ascii_case(&line)) {
+            continue;
+        }
+        out.push(line);
+    }
+    out.join("\n")
+}
+
+/// Add OCR lines that are not already present in the UI Automation text. This
+/// avoids duplicating overlapping text and repeated OCR lines without dropping
+/// genuinely new lines from an image-only region.
+pub fn merge_ocr_text(base: &str, ocr: &str) -> String {
+    let mut out = base.trim().to_string();
+    let known = out.to_lowercase();
+    let mut seen: Vec<String> = out.lines().map(|l| normalize_line(l).to_lowercase()).filter(|l| !l.is_empty()).collect();
+    for raw in ocr.lines() {
+        let line = normalize_line(raw);
+        if line.is_empty() {
+            continue;
+        }
+        let lower = line.to_lowercase();
+        if known.contains(&lower) || seen.iter().any(|s| s == &lower) {
+            continue;
+        }
+        // Ignore single-character OCR noise fragments.
+        if line.chars().count() < 2 {
+            continue;
+        }
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        out.push_str(&line);
+        seen.push(lower);
+    }
+    out
+}
+
+pub fn clip_chars(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        text.to_string()
+    } else {
+        text.chars().take(max).collect()
+    }
+}
+
 pub fn denylist_hit(denylist: &[String], app: &str, url: Option<&str>) -> bool {
     denylist.iter().any(|e| {
-        let e = e.to_lowercase();
+        let e = e.trim().to_lowercase();
+        if e.is_empty() {
+            return false;
+        }
         app.to_lowercase().contains(&e)
-            || url
-                .map(|u| u.to_lowercase().contains(&e))
-                .unwrap_or(false)
+            || url.is_some_and(|u| u.to_lowercase().contains(&e))
     })
 }
 
@@ -94,6 +169,7 @@ mod tests {
         assert!(!should_skip_dom_node("h1", None, None, false));
         assert!(should_skip_uia("Edit", false));
         assert!(should_skip_uia("Text", true));
+        assert!(should_skip_uia("Document", false));
         assert!(!should_skip_uia("Text", false));
     }
 
@@ -103,5 +179,22 @@ mod tests {
         assert!(denylist_hit(&d, "Secret-App.exe", None));
         assert!(denylist_hit(&d, "edge", Some("https://bank.test/login")));
         assert!(!denylist_hit(&d, "edge", Some("https://news.test")));
+    }
+
+    #[test]
+    fn protected_surfaces_are_explicitly_skipped() {
+        assert!(is_protected_app("LogonUI.exe"));
+        assert!(is_protected_app("LOCKAPP.EXE"));
+        assert!(is_protected_app("consent.exe"));
+        assert!(!is_protected_app("chrome.exe"));
+    }
+
+    #[test]
+    fn ocr_merge_removes_overlap_and_repeats() {
+        let base = "Quarterly report\nRevenue grew 12%";
+        let ocr = "revenue grew 12%\nQuarterly report\nQuarterly report\nNew footnote";
+        let merged = merge_ocr_text(base, ocr);
+        assert_eq!(merged, "Quarterly report\nRevenue grew 12%\nNew footnote");
+        assert_eq!(dedupe_lines(" a   b \n\na b\nc"), "a b\nc");
     }
 }

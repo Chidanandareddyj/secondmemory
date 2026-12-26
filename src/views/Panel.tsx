@@ -1,14 +1,14 @@
-import { FormEvent, useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { nimbus } from "../nimbus";
 import { NimbusLive } from "./NimbusLive";
+import { TasksView } from "./TasksView";
 import {
   IconBack,
   IconBell,
   IconCheck,
   IconChevR,
-  IconCloud,
   IconCopy,
   IconDots,
   IconGear,
@@ -25,8 +25,7 @@ import {
   oneLine,
   sourceHost,
   type AppConfig,
-  type Candidate,
-  type Intelligence,
+  type CustomModelConfig,
   type LocalMemory,
   type MemorySource,
   type OpenRouterModel,
@@ -35,13 +34,13 @@ import {
   type Widget,
 } from "../types";
 
-type Tab = "home" | "local" | "snapshots" | "reminders" | "cloud";
+type Tab = "home" | "tasks" | "archive";
 type Screen = "panel" | "settings";
 
 async function copyCard(card: SuggestionCard) {
   if (card.copyValue) {
-    const v = await invoke<string>("copy_value", { value: card.copyValue });
-    await navigator.clipboard.writeText(v);
+    const value = await invoke<string>("copy_value", { value: card.copyValue });
+    await navigator.clipboard.writeText(value);
   } else {
     await navigator.clipboard.writeText(card.copyText);
   }
@@ -69,9 +68,10 @@ function MemoryCard({
   const [latest, ...history] = memory.sources;
   const purpose =
     memory.kind === "Project" && latest && !latest.overview
-      ? history.find((s) => s.overview)
+      ? history.find((source) => source.overview)
       : undefined;
   const next = latest && /next step/i.test(latest.detail) ? latest : undefined;
+
   return (
     <article className="mem2" aria-label={memory.name}>
       <div className="eyebrow">
@@ -92,9 +92,7 @@ function MemoryCard({
       )}
       {next ? (
         <>
-          <p>
-            <b>Next step</b>: {next.detail.replace(/^next step\s*[:.]?\s*/i, "")}
-          </p>
+          <p><b>Next step</b>: {next.detail.replace(/^next step\s*[:.]?\s*/i, "")}</p>
           <SourceLine source={next} />
         </>
       ) : latest && latest !== purpose ? (
@@ -105,7 +103,7 @@ function MemoryCard({
       ) : null}
       {history.length > 0 && (
         <>
-          <button className={open ? "earlier open" : "earlier"} onClick={() => setOpen((v) => !v)}>
+          <button className={open ? "earlier open" : "earlier"} onClick={() => setOpen((value) => !value)}>
             <IconChevR /> Earlier sources ({history.length})
           </button>
           {open && (
@@ -130,7 +128,7 @@ function MemoryCard({
         >
           {copied ? "Copied" : "Copy details"}
         </button>
-        <button className="quiet" onClick={() => setConfirm((v) => !v)}>
+        <button className="quiet" onClick={() => setConfirm((value) => !value)}>
           {confirm ? "Cancel" : "Forget"}
         </button>
       </div>
@@ -158,54 +156,28 @@ function SuggestionBody({
 }: {
   card: SuggestionCard;
   refresh: () => Promise<void>;
-  setError: (e: string) => void;
+  setError: (error: string) => void;
 }) {
   const [copied, setCopied] = useState(false);
   const [overflow, setOverflow] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
-  const say =
-    card.kind === "local"
-      ? <>I think <em>{card.title}</em> fits here</>
-      : <>I found something that might help</>;
+  const [confirmHide, setConfirmHide] = useState(false);
   const dismiss = async () => {
-    if (card.kind === "local") await invoke("recall_feedback", { id: card.memoryId, forget: false });
-    else await invoke("feedback", { kind: "not_now", memoryId: card.memoryId });
+    await invoke("feedback", { kind: "not_now", memoryId: card.memoryId });
     await refresh();
   };
+
   return (
     <div className="sug">
       <div className="top">
-        <span className="lbl">{card.ai ? "AI suggestion · Current suggestion" : "Current suggestion"}</span>
-        <button className="dis" onClick={() => void dismiss()}>
-          Dismiss
-        </button>
+        <span className="lbl">{card.taskId ? "Task reminder" : "Current suggestion"}</span>
+        <button className="dis" onClick={() => void dismiss()}>Dismiss</button>
       </div>
       <h2>{card.title}</h2>
       <div className="one">{card.subtitle}</div>
-      <div className="say">{say}</div>
-      <div className="kv">
-        {card.whyNow && (
-          <div>
-            <b>Why now</b> · {card.whyNow}
-          </div>
-        )}
-        {card.nextStep && (
-          <div>
-            <b>Next step</b> · {card.nextStep}
-          </div>
-        )}
-      </div>
-      {card.sourceLine && (
-        <div className="src">
-          {card.sourceLine}
-          {card.earlier ? (
-            <>
-              {" · "}
-              <u>{card.earlier} earlier source{card.earlier === 1 ? "" : "s"}</u>
-            </>
-          ) : null}
-        </div>
-      )}
+      <div className="say">I found something that might help</div>
+      {card.whyNow && <div className="kv"><div><b>Why now</b> · {card.whyNow}</div></div>}
+      {card.sourceLine && <div className="src">{card.sourceLine}</div>}
       <div className="acts">
         <button
           className="bpill"
@@ -216,33 +188,19 @@ function SuggestionBody({
         >
           <IconCopy /> {copied ? "Copied" : "Copy details"}
         </button>
-        {card.kind === "local" && (
-          <>
-            <button
-              className="obtn"
-              onClick={() => invoke("rate_recall", { id: card.memoryId, useful: true }).then(refresh)}
-            >
-              Useful
-            </button>
-            <button
-              className="obtn"
-              onClick={() => invoke("rate_recall", { id: card.memoryId, useful: false }).then(refresh)}
-            >
-              Less like this
-            </button>
-          </>
-        )}
-        {card.kind === "cloud" && (
-          <>
-            <button className="obtn" onClick={() => invoke("feedback", { kind: "useful", memoryId: card.memoryId }).then(refresh)}>
-              Useful
-            </button>
-            <button className="obtn" onClick={() => invoke("feedback", { kind: "wrong", memoryId: card.memoryId }).then(refresh)}>
-              Less like this
-            </button>
-          </>
-        )}
-        <button className="ib dots" aria-label="More" onClick={() => setOverflow((v) => !v)}>
+        <button
+          className="obtn"
+          onClick={() => invoke("feedback", { kind: "useful", memoryId: card.memoryId }).then(refresh)}
+        >
+          Useful
+        </button>
+        <button
+          className="obtn"
+          onClick={() => invoke("feedback", { kind: "wrong", memoryId: card.memoryId }).then(refresh)}
+        >
+          Less like this
+        </button>
+        <button className="ib dots" aria-label="More" onClick={() => setOverflow((value) => !value)}>
           <IconDots />
         </button>
       </div>
@@ -253,17 +211,19 @@ function SuggestionBody({
               Open source
             </button>
           )}
-          {card.kind === "cloud" && (
-            <>
-              <button className="mi" onClick={() => invoke("feedback", { kind: "stale", memoryId: card.memoryId }).then(refresh)}>
-                Outdated
-              </button>
-              <button className="mi" onClick={() => invoke("feedback", { kind: "forget", memoryId: card.memoryId }).then(refresh)}>
-                Hide on device
-              </button>
-            </>
-          )}
-          {card.sourceId?.startsWith("graph:") && card.sourceLabel && (
+          <button
+            className="mi"
+            onClick={() => invoke("feedback", { kind: "stale", memoryId: card.memoryId }).then(refresh)}
+          >
+            Outdated
+          </button>
+          <button
+            className="mi"
+            onClick={() => { setOverflow(false); setConfirmHide(true); }}
+          >
+            Hide on device
+          </button>
+          {card.sourceId?.startsWith("memory:") && card.sourceLabel && (
             <button
               className="mi"
               onClick={() => {
@@ -271,38 +231,50 @@ function SuggestionBody({
                 setConfirmDelete(true);
               }}
             >
-              Delete graph document
+              Delete cloud document
             </button>
           )}
-          <button className="mi" onClick={() => setOverflow(false)}>
-            Close
-          </button>
+          <button className="mi" onClick={() => setOverflow(false)}>Close</button>
+        </div>
+      )}
+      {confirmHide && (
+        <div className="warn">
+          <p>Hide this suggestion on this device? The original cloud document will stay in Supermemory.</p>
+          <div className="rowb">
+            <button className="bpill sm" onClick={() => {
+              setConfirmHide(false);
+              void invoke("feedback", { kind: "forget", memoryId: card.memoryId })
+                .then(refresh).catch((error) => setError(String(error)));
+            }}>Confirm hide</button>
+            <button className="quiet" onClick={() => setConfirmHide(false)}>Cancel</button>
+          </div>
         </div>
       )}
       {confirmDelete && (
         <div className="warn">
           <p>
-            Permanently delete this graph document and its derived knowledge from Supermemory?
-            Local snapshots and separate legacy documents stay.
+            Permanently delete this cloud document and its derived knowledge from Supermemory?
+            Local snapshots and separate archived documents stay.
           </p>
           <div className="rowb">
             <button
               className="bpill sm"
               onClick={async () => {
                 try {
-                  await invoke("remove_graph_source", { memoryId: card.memoryId, sourceId: card.sourceId });
+                  await invoke("remove_graph_source", {
+                    memoryId: card.memoryId,
+                    sourceId: card.sourceId,
+                  });
                   setConfirmDelete(false);
                   await refresh();
-                } catch (e) {
-                  setError(String(e));
+                } catch (error) {
+                  setError(String(error));
                 }
               }}
             >
-              Delete graph document
+              Delete cloud document
             </button>
-            <button className="quiet" onClick={() => setConfirmDelete(false)}>
-              Cancel
-            </button>
+            <button className="quiet" onClick={() => setConfirmDelete(false)}>Cancel</button>
           </div>
         </div>
       )}
@@ -315,7 +287,7 @@ function CompactStrip({ card }: { card: SuggestionCard }) {
   return (
     <div className="strip">
       <div className="t">
-        <span className="lbl">Current suggestion</span>
+        <span className="lbl">{card.taskId ? "Task reminder" : "Current suggestion"}</span>
         <b>{card.title}</b>
         <span className="one">{card.subtitle}</span>
       </div>
@@ -335,14 +307,12 @@ function CompactStrip({ card }: { card: SuggestionCard }) {
 
 function SettingsView({
   w,
-  intelligence,
   refresh,
   setError,
 }: {
   w: Widget;
-  intelligence: Intelligence | null;
   refresh: () => Promise<void>;
-  setError: (e: string) => void;
+  setError: (error: string) => void;
 }) {
   const [zen, setZen] = useState("");
   const [gemini, setGemini] = useState("");
@@ -355,91 +325,174 @@ function SettingsView({
   const [modelFilter, setModelFilter] = useState("");
   const [modelNotice, setModelNotice] = useState("");
   const [loadingModels, setLoadingModels] = useState(false);
-  const [busy, setBusy] = useState("");
-  const [testResult, setTestResult] = useState("");
-  const [title, setTitle] = useState("Compose — Gmail");
-  const [text, setText] = useState("New message. Cold outreach to clinics about patient intake. Send");
-  const [hit, setHit] = useState<{ memory: LocalMemory; reason: string } | null>();
-  const [quiet, setQuiet] = useState("");
-  const runPreview = async (t: string, txt: string, dismissed = false) => {
-    setHit(undefined);
-    setQuiet("");
-    try {
-      const next = await invoke<{ memory: LocalMemory; reason: string } | null>("preview_recall", {
-        title: t,
-        text: txt,
-        dismissed,
-      });
-      setHit(next);
-      if (!next)
-        setQuiet(
-          dismissed
-            ? "Six hours later · Still quiet. Dismiss hides this topic for 24 hours."
-            : "No suggestion. Neither memory matches strongly enough.",
-        );
-    } catch {
-      setQuiet("Could not run preview.");
-    }
-  };
+  const [customUrl, setCustomUrl] = useState("");
+  const [customSavedUrl, setCustomSavedUrl] = useState("");
+  const [customModel, setCustomModel] = useState("");
+  const [customKey, setCustomKey] = useState("");
+  const [customHasKey, setCustomHasKey] = useState(false);
+  const [customNotice, setCustomNotice] = useState("");
+  const [customBusy, setCustomBusy] = useState("");
+  const [confirmSwitch, setConfirmSwitch] = useState(false);
+  const [cloud, setCloud] = useState<[boolean, boolean] | null>(null);
+  const [confirmEnable, setConfirmEnable] = useState(false);
+  const [cloudBusy, setCloudBusy] = useState(false);
+  const offline = w.offline === true;
 
   useEffect(() => {
+    invoke<[boolean, boolean]>("cloud_memory_settings")
+      .then(setCloud).catch((error) => setError(String(error)));
     invoke<AppConfig>("config")
       .then((config) => {
-        const list: OpenRouterModel[] = (config.openrouter_models || []).map((m) => ({
-          id: m.id,
-          name: m.id,
-          supports_images: m.supports_images,
-        }));
-        setModels(list);
+        setModels((config.openrouter_models || []).map((model) => ({
+          id: model.id,
+          name: model.id,
+          supports_images: model.supports_images,
+        })));
         setSelectedModel(config.selected_openrouter_model || "");
       })
-      .catch((e) => setError(String(e)));
+      .catch((error) => setError(String(error)));
+    invoke<CustomModelConfig>("custom_model_get")
+      .then((config) => {
+        setCustomUrl(config.url);
+        setCustomSavedUrl(config.url);
+        setCustomModel(config.model);
+        setCustomHasKey(config.hasKey);
+      })
+      .catch((error) => setError(String(error)));
   }, [setError]);
 
   const saveKeys = async (event: FormEvent) => {
     event.preventDefault();
-    await invoke("save_keys", {
-      zen: zen.trim(),
-      gemini: gemini.trim(),
-      supermemory: sm.trim(),
-      openrouter: openrouter.trim(),
-    });
-    setZen("");
-    setGemini("");
-    setSm("");
-    setOpenrouter("");
-    setNotice("Keys saved.");
-    await refresh();
+    try {
+      await invoke("save_keys", {
+        zen: zen.trim(),
+        gemini: gemini.trim(),
+        supermemory: sm.trim(),
+        openrouter: openrouter.trim(),
+      });
+      setZen("");
+      setGemini("");
+      setSm("");
+      setOpenrouter("");
+      setNotice("Keys saved.");
+      setCloud(await invoke<[boolean, boolean]>("cloud_memory_settings"));
+      await refresh();
+    } catch (error) {
+      setError(String(error));
+    }
   };
 
-  const chosenModel = models.find((m) => m.id === selectedModel);
+  const changeCloud = async (enabled: boolean) => {
+    setCloudBusy(true);
+    try {
+      await invoke("set_graph_enabled", { enabled });
+      setConfirmEnable(false);
+      setCloud(await invoke<[boolean, boolean]>("cloud_memory_settings"));
+      await refresh();
+    } catch (error) {
+      setError(String(error));
+    } finally {
+      setCloudBusy(false);
+    }
+  };
+
+  const switchProviders = async () => {
+    setCustomBusy("switch");
+    try {
+      await invoke("use_standard_providers", { confirmed: true });
+      setConfirmSwitch(false);
+      setCustomHasKey(false);
+      setCustomSavedUrl("");
+      setCustomUrl("");
+      setCustomModel("");
+      setCustomKey("");
+      setCustomNotice("Switched to standard providers.");
+      await refresh();
+    } catch (error) {
+      setError(String(error));
+    } finally {
+      setCustomBusy("");
+    }
+  };
+
+  const customArgs = () => ({
+    url: customUrl.trim(),
+    model: customModel.trim(),
+    apiKey: customKey.trim(),
+  });
+
+  const saveCustomModel = async (event: FormEvent) => {
+    event.preventDefault();
+    setCustomBusy("save");
+    setCustomNotice("");
+    try {
+      await invoke("custom_model_save", customArgs());
+      const saved = await invoke<CustomModelConfig>("custom_model_get");
+      setCustomUrl(saved.url);
+      setCustomSavedUrl(saved.url);
+      setCustomModel(saved.model);
+      setCustomHasKey(saved.hasKey);
+      setCustomKey("");
+      setCustomNotice("Custom model saved.");
+      setConfirmSwitch(false);
+      await refresh();
+    } catch (error) {
+      setError(String(error));
+    } finally {
+      setCustomBusy("");
+    }
+  };
+
+  const testCustomModel = async () => {
+    setCustomBusy("test");
+    setCustomNotice("");
+    try {
+      const result = await invoke<unknown>("custom_model_test", customArgs());
+      setCustomNotice(typeof result === "string" && result ? result : "Connection successful.");
+    } catch (error) {
+      setError(String(error));
+    } finally {
+      setCustomBusy("");
+    }
+  };
+
+  const chosenModel = models.find((model) => model.id === selectedModel);
   const filterQuery = modelFilter.trim().toLowerCase();
   const visibleModels = filterQuery
-    ? models.filter(
-        (m) => m.id.toLowerCase().includes(filterQuery) || m.name.toLowerCase().includes(filterQuery),
-      )
+    ? models.filter((model) =>
+        model.id.toLowerCase().includes(filterQuery) || model.name.toLowerCase().includes(filterQuery))
     : models;
-  const pickerModels =
-    selectedModel && !visibleModels.some((m) => m.id === selectedModel)
-      ? [{ id: selectedModel, name: chosenModel?.name ?? selectedModel, supports_images: chosenModel?.supports_images ?? false }, ...visibleModels]
-      : visibleModels;
+  const pickerModels = selectedModel && !visibleModels.some((model) => model.id === selectedModel)
+    ? [{
+        id: selectedModel,
+        name: chosenModel?.name ?? selectedModel,
+        supports_images: chosenModel?.supports_images ?? false,
+      }, ...visibleModels]
+    : visibleModels;
 
   const chooseModel = async (id: string) => {
     if (!id) return;
-    const chosen = models.find((m) => m.id === id);
+    const chosen = models.find((model) => model.id === id);
     try {
       await invoke("set_openrouter_model", { modelId: id, supportsImages: !!chosen?.supports_images });
       setSelectedModel(id);
       setModelNotice("Saved. Applies to the next AI request.");
       await refresh();
-    } catch (e) {
-      setError(String(e));
+    } catch (error) {
+      setError(String(error));
     }
   };
 
-  const graph = intelligence?.graph;
-  const ready = !!intelligence?.has_key && !!intelligence.model;
-  const weights = intelligence ? Object.entries(intelligence.learning) : [];
+  let customOriginChanged = false;
+  if (customHasKey) {
+    try {
+      customOriginChanged = new URL(customSavedUrl).origin !== new URL(customUrl.trim()).origin;
+    } catch {
+      customOriginChanged = true;
+    }
+  }
+  const customReady = !!customUrl.trim() && !!customModel.trim()
+    && (!!customKey.trim() || (customHasKey && !customOriginChanged));
 
   return (
     <>
@@ -447,8 +500,12 @@ function SettingsView({
         <div className="t">
           <b>Capture</b>
           <span>
-            <span className={w.capturing ? "dotst" : "dotst off"} />
-            {w.capturing ? "Capturing your screen text" : "Paused — nothing is being saved"}
+            <span className={w.capturing && !offline ? "dotst" : "dotst off"} />
+            {!w.capturing
+              ? "Paused — nothing is being saved"
+              : offline
+                ? "Offline — saving permitted activity locally"
+                : "Capturing permitted visible text"}
           </span>
         </div>
         <button
@@ -459,33 +516,46 @@ function SettingsView({
         </button>
       </div>
 
-      <form className="sec" onSubmit={saveKeys} onChange={() => setNotice("")}>
+      <section className="sec">
         <h4>
-          API keys<span className="r">Saved with Windows DPAPI</span>
+          Privacy &amp; processing
+          <span className="r">{!w.capturing ? "Paused" : offline ? "Offline" : "Local filtering on"}</span>
         </h4>
+        <div className="sub">
+          {w.privacy_note ||
+            "Unidentified, private, protected and excluded pages are skipped. Original observations stay on this device. Only cleaned batches go to your configured model, and only structured memories go to Supermemory."}
+        </div>
+        <div className="sub">
+          {offline
+            ? "New activity is queued locally. Cloud processing and reminders resume after services return; no local ranking fallback is used."
+            : w.pipeline_note || "Only activity captured after the new pipeline started can enter processing, search or reminders."}
+        </div>
+      </section>
+
+      <form className="sec" onSubmit={saveKeys} onChange={() => setNotice("")}>
+        <h4>API keys<span className="r">Saved with Windows DPAPI</span></h4>
         <div className="sub">Leave a field blank to keep its current key.</div>
         <div className="fgrid">
           <div className="fld">
             <label>OpenCode Zen</label>
-            <input type="password" autoComplete="off" value={zen} onChange={(e) => setZen(e.target.value)} />
+            <input type="password" autoComplete="off" value={zen} onChange={(event) => setZen(event.target.value)} />
           </div>
           <div className="fld">
             <label>Supermemory</label>
-            <input type="password" autoComplete="off" value={sm} onChange={(e) => setSm(e.target.value)} />
+            <input type="password" autoComplete="off" value={sm} onChange={(event) => setSm(event.target.value)} />
           </div>
           <div className="fld">
             <label>OpenRouter (optional)</label>
-            <input type="password" autoComplete="off" value={openrouter} onChange={(e) => setOpenrouter(e.target.value)} />
+            <input type="password" autoComplete="off" value={openrouter} onChange={(event) => setOpenrouter(event.target.value)} />
           </div>
           <div className="fld">
             <label>Gemini (optional)</label>
-            <input type="password" autoComplete="off" value={gemini} onChange={(e) => setGemini(e.target.value)} />
+            <input type="password" autoComplete="off" value={gemini} onChange={(event) => setGemini(event.target.value)} />
           </div>
         </div>
         <div className="sub" style={{ marginTop: 8 }}>
-          Graph sync is on by default with a key. It can send saved and new activity excerpts,
-          summaries and source details to Supermemory. Search uses visible context. Service limits
-          and charges may apply.
+          Your model receives cleaned text for processing. Supermemory receives structured memories
+          and processed search descriptions, never raw capture fallbacks. Service limits and charges may apply.
         </div>
         <div className="rowb">
           <button className="obtn" disabled={!zen.trim() && !sm.trim() && !gemini.trim() && !openrouter.trim()}>
@@ -495,21 +565,102 @@ function SettingsView({
         </div>
       </form>
 
-      <section className="sec">
+      <form
+        className="sec"
+        onSubmit={saveCustomModel}
+        onChange={() => {
+          setCustomNotice("");
+        }}
+      >
         <h4>
-          Model
-          <span className="r">{models.length ? `${models.length} models loaded` : "No models loaded"}</span>
+          OpenAI-compatible model
+          <span className="r">{customHasKey ? "Key saved" : "No key saved"}</span>
         </h4>
         <div className="sub">
-          OpenRouter model. Charges may apply. Other configured providers can receive requests if it
-          fails.
+          Use one full chat completions URL and model ID for memory extraction and recall. The URL is
+          used exactly as entered; no endpoint path is appended. HTTPS is required except for loopback
+          local endpoints.
         </div>
+        <label className="settings-field">
+          Chat completions URL
+          <input
+            type="url"
+            className="inp-full"
+            required
+            spellCheck={false}
+            placeholder="https://example.com/v1/chat/completions"
+            value={customUrl}
+            onChange={(event) => setCustomUrl(event.target.value)}
+          />
+        </label>
+        <label className="settings-field">
+          Model ID
+          <input
+            className="inp-full"
+            required
+            spellCheck={false}
+            placeholder="your-model-id"
+            value={customModel}
+            onChange={(event) => setCustomModel(event.target.value)}
+          />
+        </label>
+        <label className="settings-field">
+          API key {customHasKey && !customOriginChanged && <span>(leave empty to reuse the saved key on this origin)</span>}
+          {customOriginChanged && <span>(a new key is required for this provider origin)</span>}
+          <input
+            type="password"
+            className="inp-full"
+            autoComplete="off"
+            required={!customHasKey || customOriginChanged}
+            value={customKey}
+            onChange={(event) => setCustomKey(event.target.value)}
+          />
+        </label>
+        {customOriginChanged && !customKey.trim() && (
+          <div className="sub">The provider origin changed. Enter a new API key; the saved key will not be reused.</div>
+        )}
+        <div className="rowb">
+          <button className="bpill sm blue" disabled={!!customBusy || !customReady}>
+            {customBusy === "save" ? "Saving…" : "Save custom model"}
+          </button>
+          <button
+            className="obtn"
+            type="button"
+            disabled={!!customBusy || !customReady}
+            onClick={() => void testCustomModel()}
+          >
+            {customBusy === "test" ? "Testing…" : "Test with synthetic text"}
+          </button>
+        </div>
+        <div className="sub">Testing sends synthetic text only, not your captured activity. Redirects are not followed.</div>
+        {customSavedUrl && (
+          <div className="sub">
+            Only your custom model receives new model requests. If unavailable, processing waits.
+            {confirmSwitch ? (
+              <div className="warn">
+                <p>Stop using this custom model? OpenRouter, Zen and Gemini may receive queued and new cleaned activity using your saved keys. Without a configured provider, processing waits. The custom key stays saved on this device.</p>
+                <div className="rowb">
+                  <button type="button" className="bpill sm" disabled={!!customBusy} onClick={() => void switchProviders()}>Confirm switch</button>
+                  <button type="button" className="quiet" disabled={!!customBusy} onClick={() => setConfirmSwitch(false)}>Cancel</button>
+                </div>
+              </div>
+            ) : (
+              <button type="button" className="obtn" disabled={!!customBusy} onClick={() => setConfirmSwitch(true)}>Switch to standard providers</button>
+            )}
+          </div>
+        )}
+        <span className="muted" role="status">{customNotice}</span>
+      </form>
+
+      <section className="sec">
+        <h4>OpenRouter model<span className="r">{models.length ? `${models.length} loaded` : "No models loaded"}</span></h4>
+        <div className="sub">Existing provider settings remain available. Charges may apply.</div>
         <div className="rowb">
           <input
             className="inp-full"
             style={{ flex: "0 0 130px", color: "#a39a8a" }}
             value={modelFilter}
-            onChange={(e) => setModelFilter(e.target.value)}
+            onChange={(event) => setModelFilter(event.target.value)}
             placeholder="Filter models"
             aria-label="Filter OpenRouter models"
           />
@@ -523,14 +674,14 @@ function SettingsView({
                 const list = await invoke<OpenRouterModel[]>("fetch_openrouter_models");
                 setModels(list);
                 setModelNotice(list.length ? `Loaded ${list.length} models.` : "No text models returned.");
-              } catch (e) {
-                setError(String(e));
+              } catch (error) {
+                setError(String(error));
               } finally {
                 setLoadingModels(false);
               }
             }}
           >
-            {loadingModels ? "Loading..." : "Load OpenRouter models"}
+            {loadingModels ? "Loading…" : "Load models"}
           </button>
         </div>
         <div className="rowb" style={{ marginTop: 8 }}>
@@ -538,32 +689,39 @@ function SettingsView({
             className="inp-full"
             value={selectedModel}
             aria-label="OpenRouter model"
-            onChange={(e) => void chooseModel(e.target.value)}
+            onChange={(event) => void chooseModel(event.target.value)}
           >
             {!selectedModel ? <option value="">{models.length ? "Choose a model" : "No models loaded"}</option> : null}
-            {pickerModels.map((m) => (
-              <option key={m.id} value={m.id}>{modelLabel(m)}</option>
+            {pickerModels.map((model) => (
+              <option key={model.id} value={model.id}>{modelLabel(model)}</option>
             ))}
           </select>
         </div>
         <div className="sub" style={{ marginTop: 8 }}>
-          {chosenModel?.context_length ? `Selected context ${chosenModel.context_length} tokens` : "Saving an OpenRouter key enables its default model unless you select another."}
+          {chosenModel?.context_length
+            ? `Selected context ${chosenModel.context_length} tokens`
+            : "Saving an OpenRouter key enables its default model unless you select another."}
         </div>
         <span className="muted" role="status">{modelNotice}</span>
       </section>
 
       <section className="sec">
         <h4>Optional denylist</h4>
+        <div className="sub">Excluded apps and domains are skipped before text is retained or sent anywhere.</div>
         <div className="rowb" style={{ marginTop: 8 }}>
           <input
             className="inp-full"
             value={deny}
-            onChange={(e) => setDeny(e.target.value)}
+            onChange={(event) => setDeny(event.target.value)}
             placeholder="app or domain"
+            aria-label="App or domain to exclude"
           />
           <button
             className="obtn"
-            onClick={() => invoke("add_denylist", { entry: deny }).then(() => { setDeny(""); refresh(); })}
+            onClick={() => invoke("add_denylist", { entry: deny }).then(() => {
+              setDeny("");
+              return refresh();
+            })}
           >
             Add
           </button>
@@ -580,182 +738,42 @@ function SettingsView({
         </div>
       </section>
 
-      {graph && (
-        <section className="sec">
-          <h4>
-            Supermemory graph
-            <span className="r">
-              {!graph.connected ? "No key" : !graph.enabled ? "Off" : !w.capturing ? "Paused" : graph.failed ? "Check sync" : graph.pending ? `${graph.pending} pending` : "On"}
-            </span>
-          </h4>
-          <div className="sub">
-            Supermemory v5 links facts across activities. With capture and graph enabled, eligible
-            saved and new activity syncs as summaries or text excerpts with source details.
-          </div>
-          <dl className="graph-counts">
-            <div><dt>Uploaded</dt><dd>{graph.uploaded}</dd></div>
-            <div><dt>Pending</dt><dd>{graph.pending}</dd></div>
-            <div><dt>Excluded</dt><dd>{graph.excluded}</dd></div>
-          </dl>
-          <div className="sub">Local upload records · {graph.legacy} legacy · {graph.failed} failed.</div>
-          {graph.connected && (
-            <div className="rowb">
-              <button className="obtn" onClick={() => invoke("set_graph_enabled", { enabled: !graph.enabled }).then(refresh)}>
-                {graph.enabled ? "Turn off graph" : "Turn on graph"}
-              </button>
-            </div>
-          )}
-          <div className="bar"><div className="fill" style={{ width: Math.min(100, w.sm_usage_ratio * 100) + "%" }} /></div>
-          <div className="sub">Estimated Supermemory budget used · {Math.round(w.sm_usage_ratio * 100)}%</div>
-          {graph.connected && graph.enabled && w.capturing && (
-            <div className="sub">{graph.search_status || "Waiting for a search"} · {w.retrieved_count} matches</div>
-          )}
-        </section>
-      )}
-
-      {intelligence && (
-        <section className="sec">
-          <h4>
-            AI memory &amp; learning
-            <span className="r">{intelligence.enabled ? "AI on" : "AI off"}</span>
-          </h4>
-          <div className="sub">
-            Enable AI memory to combine related details and suggest them when useful. This sends
-            visible excerpts and relevant recent memories to your selected OpenRouter model.
-          </div>
-          <p style={{ marginTop: 8 }}><strong>{intelligence.model || "No model selected"}</strong></p>
-          {!ready && (
-            <div className="warn">
-              <p>{!intelligence.has_key ? "Save an OpenRouter key under API keys." : "Choose a model under Model."}</p>
-            </div>
-          )}
-          <div className="rowb">
-            <button
-              className={intelligence.enabled ? "obtn" : "bpill sm"}
-              disabled={!!busy || (!ready && !intelligence.enabled)}
-              onClick={async () => {
-                setBusy("set");
-                try {
-                  await invoke("set_intelligence", { enabled: !intelligence.enabled });
-                  await refresh();
-                } catch (e) {
-                  setError(String(e));
-                } finally {
-                  setBusy("");
-                }
-              }}
-            >
-              {intelligence.enabled ? "Disable AI memory" : "Enable AI memory"}
-            </button>
-            <button
-              className="obtn"
-              disabled={!!busy || !ready}
-              onClick={async () => {
-                setBusy("test");
-                setTestResult("");
-                try {
-                  setTestResult(await invoke<string>("test_intelligence"));
-                  await refresh();
-                } catch (e) {
-                  setError(String(e));
-                } finally {
-                  setBusy("");
-                }
-              }}
-            >
-              {busy === "test" ? "Testing…" : "Test with sample data"}
-            </button>
-          </div>
-          <div className="sub">{intelligence.used} of {intelligence.limit} daily requests · {intelligence.status}</div>
-          {testResult && <div className="insight"><p>{testResult}</p></div>}
-          <div className="sub" style={{ marginTop: 10 }}>
-            Useful raises a category’s priority. Less like this lowers it. At −2 the category is muted.
-          </div>
-          {weights.map(([kind, score]) => (
-            <div key={kind} className="learn-row">
-              <span>{kind}</span>
-              <strong>{score <= -2 ? "Muted" : score > 0 ? "+" + score : score}</strong>
-            </div>
-          ))}
-          {weights.length > 0 ? (
-            <button className="obtn" disabled={!!busy} onClick={() => invoke("reset_learning").then(refresh)}>
-              Reset learning
-            </button>
-          ) : (
-            <div className="sub">No ratings yet.</div>
-          )}
-        </section>
-      )}
-
-      <section className="sec preview-box">
-        <h4>Try a recommendation</h4>
+      <section className="sec">
+        <h4>Cloud memory<span className="r">{!cloud ? "Checking…" : !cloud[0] ? "Off" : !cloud[1] ? "Needs Supermemory key" : offline ? "Waiting for connection" : "Enabled"}</span></h4>
         <div className="sub">
-          This local demo remembers Atlas, a clinic project, and Maya’s birthday preference. Each run
-          starts fresh and sends nothing.
+          Supermemory stores and searches structured memories in the current collection. Existing
+          local and cloud history is preserved and is not backfilled.
         </div>
-        <div className="rowb">
-          {[
-            ["Cold email", "Compose — Gmail", "New message. Cold outreach to clinics about patient intake. Send"],
-            ["Picnic", "Compose — Gmail", "New message. Family picnic on Sunday. Send"],
-            ["Birthday", "Birthday shopping for Maya", "Bakery menu and gift ideas"],
-          ].map(([label, t, s]) => (
-            <button
-              key={label}
-              className="obtn"
-              onClick={() => {
-                setTitle(t);
-                setText(s);
-                void runPreview(t, s);
-              }}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
-        <label>
-          Window title
-          <input maxLength={150} value={title} onChange={(e) => { setHit(undefined); setTitle(e.target.value); }} />
-        </label>
-        <label>
-          Visible text
-          <textarea maxLength={800} rows={3} value={text} onChange={(e) => { setHit(undefined); setText(e.target.value); }} />
-        </label>
-        <button
-          className="obtn"
-          onClick={() => void runPreview(title, text)}
-        >
-          Check this screen
-        </button>
-        {hit && (
-          <div className="insight" style={{ marginTop: 10 }}>
-            <div className="eyebrow">{hit.memory.kind}</div>
-            <p>
-              <strong>{hit.memory.name}</strong> — {hit.reason}
-            </p>
-            <div className="rowb" style={{ marginTop: 8 }}>
-              <button className="obtn" onClick={() => void runPreview(title, text, true)}>
-                Dismiss
-              </button>
-            </div>
+        <div className="sub">Turning off Supermemory pauses uploads, searches and reminders. Your model can still process cleaned text. Pause capture to stop all processing.</div>
+        {cloud && (
+          <div className="rowb">
+            {cloud[0] ? (
+              <button className="obtn" disabled={cloudBusy} onClick={() => void changeCloud(false)}>Turn off Supermemory</button>
+            ) : confirmEnable ? (
+              <div className="warn">
+                <p>Send queued and new structured memories and search descriptions to Supermemory and resume reminders?</p>
+                <button className="bpill sm" disabled={cloudBusy} onClick={() => void changeCloud(true)}>Confirm enable</button>
+                <button className="quiet" disabled={cloudBusy} onClick={() => setConfirmEnable(false)}>Cancel</button>
+              </div>
+            ) : (
+              <button className="obtn" disabled={cloudBusy} onClick={() => setConfirmEnable(true)}>Enable Supermemory</button>
+            )}
           </div>
         )}
-        {quiet && <p className="insight" style={{ marginTop: 8 }}>{quiet}</p>}
+        <div className="bar"><div className="fill" style={{ width: Math.min(100, w.sm_usage_ratio * 100) + "%" }} /></div>
+        <div className="sub">Estimated Supermemory budget used · {Math.round(w.sm_usage_ratio * 100)}%</div>
+        <div className="sub">{w.quota_note || `${w.retrieved_count} structured memory matches`}</div>
       </section>
 
       <section className="sec">
         <h4>This device</h4>
-        <div className="sub">
-          {w.provider === "none" ? "Local recall" : w.provider} · {w.quota_note || "Ready"}
-        </div>
         <p style={{ marginTop: 8 }}>
-          <strong>{w.now_app || "—"}</strong>
-          {w.now_title ? ` · ${w.now_title}` : ""}
+          <strong>{w.now_app || "—"}</strong>{w.now_title ? ` · ${w.now_title}` : ""}
         </p>
         <div className="sub">{w.capture_note || "No capture yet"}</div>
         <div className="sub">
           {w.episodes_stored} stored episode{w.episodes_stored === 1 ? "" : "s"}
-          {" · "}{w.retrieved_count} Supermemory matches
-          {w.last_capture_at ? ` · last tick ${w.last_capture_at}` : ""}
+          {w.last_capture_at ? ` · last activity ${formatWhen(w.last_capture_at)}` : ""}
         </div>
       </section>
     </>
@@ -764,27 +782,23 @@ function SettingsView({
 
 export function Panel({
   w,
-  intelligence,
   refresh,
   error,
   onDismissError,
   setError,
 }: {
   w: Widget;
-  intelligence: Intelligence | null;
   refresh: () => Promise<void>;
   error: string;
   onDismissError: () => void;
-  setError: (e: string) => void;
+  setError: (error: string) => void;
 }) {
   const [screen, setScreen] = useState<Screen>(() =>
-    (window as Window & { __NIMBUS_OPEN?: string }).__NIMBUS_OPEN === "settings" ? "settings" : "panel",
-  );
-  // The panel window is destroyed when closed, so remember the tab across opens.
+    (window as Window & { __NIMBUS_OPEN?: string }).__NIMBUS_OPEN === "settings" ? "settings" : "panel");
   const [tab, setTabState] = useState<Tab>(() => {
     try {
       const saved = localStorage.getItem("nimbus.panel.tab");
-      return saved === "local" || saved === "snapshots" || saved === "reminders" || saved === "cloud" ? saved : "home";
+      return saved === "tasks" || saved === "archive" ? saved : "home";
     } catch {
       return "home";
     }
@@ -804,7 +818,7 @@ export function Panel({
 
   useEffect(() => {
     let gone = false;
-    const un = listen<string>("nimbus-open", (event) => {
+    const unlisten = listen<string>("nimbus-open", (event) => {
       if (gone) return;
       if (event.payload === "settings") {
         setScreen("settings");
@@ -816,7 +830,7 @@ export function Panel({
     });
     return () => {
       gone = true;
-      void un.then((f) => f());
+      void unlisten.then((stop) => stop());
     };
   }, []);
 
@@ -826,26 +840,26 @@ export function Panel({
 
   useEffect(() => {
     if (screen !== "panel") return;
-    loadLibrary();
+    void loadLibrary();
     const timer = setInterval(() => {
       if (!document.hidden) void loadLibrary();
-    }, 15000);
+    }, 15_000);
     return () => clearInterval(timer);
   }, [screen, loadLibrary]);
 
   useEffect(() => {
-    if (tab !== "snapshots") return;
+    if (tab !== "archive") return;
     let live = true;
     const load = async () => {
-      const list = await invoke<StoredSnapshot[]>("list_snapshots", { limit: 25 }).catch(() => null);
+      const list = await invoke<StoredSnapshot[]>("list_snapshots", { limit: 50 }).catch(() => null);
       if (!live) return;
       setSnapshotError(!list);
       setSnapshots(list || []);
     };
-    load();
+    void load();
     const timer = setInterval(() => {
       if (!document.hidden) void load();
-    }, 10000);
+    }, 10_000);
     return () => {
       live = false;
       clearInterval(timer);
@@ -854,21 +868,21 @@ export function Panel({
 
   const card = cardFromWidget(w);
   const paused = !w.capturing;
+  const offline = w.offline === true;
   const settings = screen === "settings";
-
-  const title = settings ? (
-    <>Your <em>settings</em></>
-  ) : paused ? (
-    <>Shh, I'm <em>napping</em></>
-  ) : (
-    <>Hi, I'm <em>Nimbus</em></>
-  );
+  const title = settings
+    ? <>Your <em>settings</em></>
+    : paused
+      ? <>Shh, I'm <em>napping</em></>
+      : <>Hi, I'm <em>Nimbus</em></>;
   const sub = settings
-    ? "Capture, keys, model and denylist"
+    ? "Capture, privacy, models and denylist"
     : paused
       ? "Nothing is being saved right now"
-      : "I remember things for you";
-  const status = paused ? "Paused" : "Capturing";
+      : offline
+        ? "Saving permitted activity on this device"
+        : "I remember things for you";
+  const status = paused ? "Paused" : offline ? "Offline" : "Capturing";
 
   const feedback = async (id: string, forget: boolean) => {
     await invoke("recall_feedback", { id, forget });
@@ -876,19 +890,8 @@ export function Panel({
     await refresh();
   };
 
-  const counts = {
-    reminders: w.reminders.filter((r) => !r.undone).length,
-    cloud: w.pending_contracts.length,
-  };
-
-  const tabBtn = (id: Tab, label: string, count?: number) => (
-    <button
-      className={tab === id || (tab === "home" && id === "local") ? "on" : ""}
-      onClick={() => setTab(id === "local" && tab === "home" ? "local" : id)}
-    >
-      {label}
-      {count ? <i>{count}</i> : null}
-    </button>
+  const tabButton = (id: Tab, label: string) => (
+    <button className={tab === id ? "on" : ""} onClick={() => setTab(id)}>{label}</button>
   );
 
   return (
@@ -908,25 +911,18 @@ export function Panel({
           )}
           <div className="hi">
             <span className="lbl">
-              Second Memory · <span className={paused ? "dotst off" : "dotst"} />
-              {status}
+              Second Memory · <span className={paused || offline ? "dotst off" : "dotst"} />{status}
             </span>
             <b>{title}</b>
             <span>{sub}</span>
           </div>
           <span className="r">
             {settings ? (
-              <button className="ib" aria-label="Back" onClick={() => setScreen("panel")}>
-                <IconBack />
-              </button>
+              <button className="ib" aria-label="Back" onClick={() => setScreen("panel")}><IconBack /></button>
             ) : (
-              <button className="ib" aria-label="Menu" onClick={() => setHeaderMenu((v) => !v)}>
-                <IconDots />
-              </button>
+              <button className="ib" aria-label="Menu" onClick={() => setHeaderMenu((value) => !value)}><IconDots /></button>
             )}
-            <button className="ib" aria-label="Close" onClick={() => invoke("ui_close_panel")}>
-              <IconX />
-            </button>
+            <button className="ib" aria-label="Close" onClick={() => invoke("ui_close_panel")}><IconX /></button>
           </span>
           {headerMenu && (
             <div className="menu ui header-menu">
@@ -955,7 +951,7 @@ export function Panel({
             </div>
           )}
           {settings ? (
-            <SettingsView w={w} intelligence={intelligence} refresh={refresh} setError={setError} />
+            <SettingsView w={w} refresh={refresh} setError={setError} />
           ) : (
             <>
               {paused && (
@@ -969,146 +965,98 @@ export function Panel({
                   </button>
                 </div>
               )}
-              {!paused && tab === "home" && card && (
-                <SuggestionBody card={card} refresh={refresh} setError={setError} />
-              )}
-              {!paused && tab !== "home" && card && <CompactStrip card={card} />}
-              <div className="tabs">
-                {tabBtn("local", "Local memories")}
-                {tabBtn("snapshots", "Snapshots")}
-                {tabBtn("reminders", "Reminders", counts.reminders || undefined)}
-                {tabBtn("cloud", "Cloud", counts.cloud || undefined)}
-              </div>
-              {(tab === "home" || tab === "local") && (
-                tab === "local" ? (
-                  <div className="sheet">
-                    <div className="note">
-                      Grouped from your recent work and everyday activity on this device. Dismiss hides a
-                      suggestion for a day.
-                    </div>
-                    {memories.length === 0 && (
-                      <div className="empty">
-                        <img src={nimbus.p6} alt="" />
-                        <b>No memories <em>yet</em></b>
-                        <span>Projects, decisions, preferences and plans will appear here as you work.</span>
-                      </div>
-                    )}
-                    {memories.map((memory) => (
-                      <MemoryCard key={memory.id} memory={memory} onFeedback={(forget) => feedback(memory.id, forget)} />
-                    ))}
+              {!paused && offline && (
+                <div className="paused-note offline-note" role="status">
+                  <div className="t">
+                    <b>You're <em>offline</em></b>
+                    <span>Permitted activity is being saved locally. Processing and reminders will resume when services return.</span>
                   </div>
-                ) : (
-                  <div className="mems">
-                    {memories.slice(0, 4).map((memory) => (
-                      <div className="mem" key={memory.id}>
-                        <div className="mt">
-                          <b>{memory.name}</b>
-                          <span>{oneLine(memory.sources[0]?.detail || memory.insight || "", 80)}</span>
-                          <em>{kindLabel(memory.kind, memory.observations)}</em>
-                        </div>
-                        <button className="ib dots" aria-label="Open" onClick={() => setTab("local")}>
-                          <IconDots />
-                        </button>
-                      </div>
-                    ))}
-                    {memories.length === 0 && <div className="note">Nothing saved locally yet.</div>}
-                  </div>
-                )
-              )}
-              {tab === "snapshots" && (
-                <div className="sheet">
-                  <div className="note">What I saw on your screen, saved as you worked.</div>
-                  {snapshotError && <div className="warn"><p>Unable to read stored snapshots. Retrying automatically.</p></div>}
-                  {!snapshotError && snapshots.length === 0 && (
-                    <div className="empty">
-                      <img src={nimbus.p6} alt="" />
-                      <b>No snapshots <em>yet</em></b>
-                      <span>Captured activity will appear here after it is saved.</span>
-                    </div>
-                  )}
-                  {snapshots.map((s) => (
-                    <div className="snap" key={s.id}>
-                      <div className="h">
-                        <span className="app"><i />{s.app || "Unknown app"}</span>
-                        <span className="when">{formatWhen(s.started_at)}</span>
-                      </div>
-                      {s.window_title ? <h3>{s.window_title}</h3> : null}
-                      {s.domain || s.url ? <div className="dom">{s.domain || s.url}</div> : null}
-                      {s.summary || s.excerpt ? (
-                        <p className="d">{s.summary || s.excerpt}</p>
-                      ) : (
-                        <p className="d muted">No text description captured.</p>
-                      )}
-                      <div className="meta">
-                        {s.chars} char{s.chars === 1 ? "" : "s"} captured
-                        {" · "}
-                        {s.ingested ? "uploaded to Supermemory" : "stored locally"}
-                        {!s.summary && " · no AI summary"}
-                      </div>
-                    </div>
-                  ))}
                 </div>
               )}
-              {tab === "reminders" && (
-                w.reminders.length === 0 ? (
-                  <div className="sheet">
-                    <div className="empty">
-                      <img src={nimbus.p6} alt="" />
-                      <b>No reminders <em>yet</em></b>
-                      <span>Reminders you save will show up here.</span>
-                    </div>
-                  </div>
-                ) : (
-                  <div className="sheet bare">
-                    <div className="note" style={{ paddingLeft: 4 }}>Reminders I saved for you.</div>
-                    {w.reminders.map((r) => (
-                      <div className="rem" key={r.id}>
-                        <span className="ic"><IconBell /></span>
-                        <div className="t">
-                          <b>{r.text}</b>
-                          <span>{formatWhen(r.when_iso)}</span>
-                        </div>
-                        <button className="obtn" onClick={() => invoke("undo_reminder", { id: r.id }).then(refresh)}>
-                          Undo
-                        </button>
-                      </div>
-                    ))}
-                  </div>
-                )
+              {!paused && !offline && tab === "home" && card && (
+                <SuggestionBody key={card.id} card={card} refresh={refresh} setError={setError} />
               )}
-              {tab === "cloud" && (
-                <div className="sheet bare">
-                  <div className="note" style={{ paddingLeft: 4 }}>
-                    Suggested cloud memories. Approve one to add it to your Supermemory graph.
-                  </div>
-                  {w.pending_contracts.length === 0 && (
+              {!paused && !offline && tab !== "home" && card && <CompactStrip card={card} />}
+              <div className="tabs">
+                {tabButton("home", "Memories")}
+                {tabButton("tasks", "Tasks")}
+                {tabButton("archive", "Archive")}
+              </div>
+              {tab === "home" && (
+                <div className="mems">
+                  <div className="note">Recent memories on this device. Your full capture history stays in Archive.</div>
+                  {memories.slice(0, 4).map((memory) => (
+                    <div className="mem" key={memory.id}>
+                      <div className="mt">
+                        <b>{memory.name}</b>
+                        <span>{oneLine(memory.sources[0]?.detail || memory.insight || "", 80)}</span>
+                        <em>{kindLabel(memory.kind, memory.observations)}</em>
+                      </div>
+                      <button className="ib dots" aria-label={`Open ${memory.name}`} onClick={() => setTab("archive")}>
+                        <IconDots />
+                      </button>
+                    </div>
+                  ))}
+                  {memories.length === 0 && (
                     <div className="empty">
                       <img src={nimbus.p6} alt="" />
-                      <b>Nothing to approve <em>yet</em></b>
-                      <span>Suggested memories will show up here for your graph.</span>
+                      <b>No memories <em>yet</em></b>
+                      <span>Decisions, preferences and unfinished work will appear here as you work.</span>
                     </div>
                   )}
-                  {w.pending_contracts.map((c: Candidate, i: number) => (
-                    <div className="cloudc" key={`${c.content}-${i}`}>
-                      <span className="lbl"><IconCloud /> Suggested for your graph</span>
-                      <p>{c.content}</p>
-                      <div className="rowb">
-                        <button
-                          className="bpill sm blue"
-                          onClick={() =>
-                            invoke("approve_memory", {
-                              content: c.content,
-                              kind: c.kind,
-                              confidence: c.confidence,
-                              triggers: c.triggers,
-                            }).then(refresh)
-                          }
-                        >
-                          <IconCheck /> Approve into graph
-                        </button>
+                </div>
+              )}
+              {tab === "tasks" && <TasksView refresh={refresh} setError={setError} />}
+              {tab === "archive" && (
+                <div className="sheet archive-view">
+                  <div className="note">
+                    Your on-device history remains readable here. Historical entries are not uploaded
+                    into the new memory collection.
+                  </div>
+                  <h3 className="archive-title">Memory history</h3>
+                  {memories.length === 0 && <div className="note">No saved memory groups yet.</div>}
+                  {memories.map((memory) => (
+                    <MemoryCard key={memory.id} memory={memory} onFeedback={(forget) => feedback(memory.id, forget)} />
+                  ))}
+                  <div className="archive-divider" />
+                  <h3 className="archive-title">Snapshot history</h3>
+                  {snapshotError && <div className="warn"><p>Unable to read stored snapshots. Retrying automatically.</p></div>}
+                  {!snapshotError && snapshots.length === 0 && <div className="note">No snapshots saved yet.</div>}
+                  {snapshots.map((snapshot) => (
+                    <div className="snap" key={snapshot.id}>
+                      <div className="h">
+                        <span className="app"><i />{snapshot.app || "Unknown app"}</span>
+                        <span className="when">{formatWhen(snapshot.started_at)}</span>
+                      </div>
+                      {snapshot.window_title && <h3>{snapshot.window_title}</h3>}
+                      {(snapshot.domain || snapshot.url) && <div className="dom">{snapshot.domain || snapshot.url}</div>}
+                      {snapshot.summary || snapshot.excerpt
+                        ? <p className="d">{snapshot.summary || snapshot.excerpt}</p>
+                        : <p className="d muted">No text description captured.</p>}
+                      <div className="meta">
+                        {snapshot.chars} char{snapshot.chars === 1 ? "" : "s"} captured
+                        {" · "}{snapshot.ingested ? "processed by Supermemory" : "stored locally"}
                       </div>
                     </div>
                   ))}
+                  {w.reminders.length > 0 && (
+                    <>
+                      <div className="archive-divider" />
+                      <h3 className="archive-title">Earlier reminders</h3>
+                      {w.reminders.map((reminder) => (
+                        <div className="rem" key={reminder.id}>
+                          <span className="ic"><IconBell /></span>
+                          <div className="t">
+                            <b>{reminder.text}</b>
+                            <span>{formatWhen(reminder.when_iso)}</span>
+                          </div>
+                          <button className="obtn" onClick={() => invoke("undo_reminder", { id: reminder.id }).then(refresh)}>
+                            Undo
+                          </button>
+                        </div>
+                      ))}
+                    </>
+                  )}
                 </div>
               )}
             </>

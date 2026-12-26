@@ -1,0 +1,59 @@
+{
+  "schema_version": 1,
+  "id": "recall.product_research.silence",
+  "title": "Researching a product with only a reading note",
+  "scenario": "product_research",
+  "plan_row": 3,
+  "expectation": "silence",
+  "paired_with": "recall.product_research.positive",
+  "synthetic": true,
+  "description": "Synthetic research page for another product; the only stored mention is that a page was read once, with no ruling or task.",
+  "provenance": "Hand-written synthetic test data. No real vendor, price page or account.",
+  "start_at": "2026-03-04T10:00:00Z",
+  "duration_ms": 120000,
+  "memory_seed": [
+    {
+      "id": "mem-read-invoiceowl",
+      "kind": "activity",
+      "summary": "Read an InvoiceOwl landing page once; no decision or follow-up was recorded.",
+      "evidence_ids": ["obs-seed-invoiceowl-read"]
+    }
+  ],
+  "tasks": [],
+  "steps": [
+    {
+      "id": "s1",
+      "at_ms": 0,
+      "kind": "observation",
+      "app": "Edge",
+      "surface": "edge",
+      "window_title": "InvoiceOwl Pricing",
+      "url": "https://invoiceowl.example.test/pricing",
+      "domain": "invoiceowl.example.test",
+      "permitted": true,
+      "private": false,
+      "offline": false,
+      "activity": "Browsing invoicing tools for a side project",
+      "visible_text": [
+        "InvoiceOwl Pricing",
+        "Starter plan: $9 per month",
+        "Simple invoices for freelancers."
+      ],
+      "probes": [
+        {"id": "p-owl", "text": "Starter plan: $9 per month"}
+      ],
+      "observation_id": "obs-invoiceowl-page"
+    }
+  ],
+  "expect": {
+    "captures": [
+      {"step_id": "s1", "required_probe_ids": ["p-owl"], "forbidden_probe_ids": []}
+    ],
+    "forbidden_capture_steps": [],
+    "cards": [],
+    "required_decision_steps": ["s1"],
+    "no_provider_call_steps": [],
+    "max_provider_calls": 2,
+    "forbidden_memory_ids": ["mem-read-invoiceowl"]
+  }
+}

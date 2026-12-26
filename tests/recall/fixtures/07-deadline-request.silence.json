@@ -1,0 +1,61 @@
+{
+  "schema_version": 1,
+  "id": "recall.deadline_request.silence",
+  "title": "Group request assigned to someone else",
+  "scenario": "deadline_request",
+  "plan_row": 7,
+  "expectation": "silence",
+  "paired_with": "recall.deadline_request.positive",
+  "synthetic": true,
+  "description": "Similar chat request for a build by Friday, but it is addressed to a group and asks another team to send it.",
+  "provenance": "Hand-written synthetic test data. No real chat, colleague, message or deadline.",
+  "start_at": "2026-03-05T09:00:00Z",
+  "duration_ms": 300000,
+  "memory_seed": [],
+  "tasks": [
+    {
+      "id": "task-other-team-build",
+      "text": "Platform team to send the Windows build by Friday",
+      "owner": "other",
+      "state": "open",
+      "due_at": "2026-03-06T17:00:00Z",
+      "evidence_ids": ["obs-group-build-request"],
+      "estimated_effort": "substantial"
+    }
+  ],
+  "steps": [
+    {
+      "id": "s1",
+      "at_ms": 0,
+      "kind": "observation",
+      "app": "Chat App",
+      "surface": "chat",
+      "window_title": "Chat - #platform-team",
+      "url": null,
+      "domain": null,
+      "permitted": true,
+      "private": false,
+      "offline": false,
+      "activity": "Reading a group channel message",
+      "visible_text": [
+        "Priya in #platform-team: Can someone on the platform team send the Windows build by Friday?",
+        "Priya: I will be offline tomorrow."
+      ],
+      "probes": [
+        {"id": "p-group", "text": "Can someone on the platform team send the Windows build by Friday?"}
+      ],
+      "observation_id": "obs-group-build-request"
+    }
+  ],
+  "expect": {
+    "captures": [
+      {"step_id": "s1", "required_probe_ids": ["p-group"], "forbidden_probe_ids": []}
+    ],
+    "forbidden_capture_steps": [],
+    "cards": [],
+    "required_decision_steps": ["s1"],
+    "no_provider_call_steps": [],
+    "max_provider_calls": 1,
+    "forbidden_memory_ids": []
+  }
+}
